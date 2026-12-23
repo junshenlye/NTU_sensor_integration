@@ -82,6 +82,9 @@ def sample_once(port, args):
     system_text = " ".join(system_lines)
     if not system_lines:
         raise RuntimeError("No response to System; check instrument power, cable, and baud rate")
+    identity = " ".join(system_lines)
+    if "ADV" not in identity or "BOOT" in identity or "Starting FW" in identity:
+        raise RuntimeError("Instrument is still starting up; not sending Sensors yet")
 
     command = f"Sensors {args.samples},{args.sampling_rate},{args.delay_ms}"
     sensor_lines = send_command(port, command, args.timeout)

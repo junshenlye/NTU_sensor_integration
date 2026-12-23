@@ -240,8 +240,10 @@ class Recorders:
                 "-segment_time", "300", "-reset_timestamps", "1", str(folder / "camera/seg_%03d.mkv")]
         self.processes, self.seen, self.warned = {}, {}, set()
 
-    def start(self):
+    def start(self, only=None):
         for name, command in self.commands.items():
+            if only is not None and name != only:
+                continue
             with open(self.folder / f"{name}.log", "w") as log:
                 self.processes[name] = subprocess.Popen(
                     command, cwd=HERE, stdin=subprocess.DEVNULL, stdout=log,

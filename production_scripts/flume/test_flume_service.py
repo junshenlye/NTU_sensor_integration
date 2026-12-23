@@ -62,8 +62,10 @@ class FakeRecorders:
     def __init__(self, folder, plan, seconds):
         self.commands = {"td320": 1, "flowtracker": 1, "camera": 1}
 
-    def start(self):
-        pass
+    started = []
+
+    def start(self, only=None):
+        FakeRecorders.started.append(only)
 
     def ready(self, name):
         return name not in self.silent
@@ -111,6 +113,11 @@ class RunTests(unittest.TestCase):
         folder, = (self.data / "sessions").iterdir()
         self.assertFalse((folder / "motor.csv").exists())
         self.assertEqual(FakeRecorders.stopped, 1)
+
+    def test_recorders_start_one_at_a_time_flowtracker_first(self):
+        FakeRecorders.started = []
+        self.run_once()
+        self.assertEqual(FakeRecorders.started, ["flowtracker", "td320", "camera"])
 
     def test_missing_sensor_is_refused_without_a_folder(self):
         with mock.patch.object(fs, "SENSOR_PORTS", {"td320": "/nonexistent"}):

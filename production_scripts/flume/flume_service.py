@@ -40,7 +40,8 @@ SENSOR_PORTS = {
     "camera": "/dev/video0",
 }
 
-DATA_WAIT = 40          # seconds for every recorder to deliver its first data
+DATA_WAIT = 40          # seconds for each recorder to deliver its first data
+START_ORDER = ["flowtracker", "td320", "camera"]
 
 
 def utc():
@@ -260,12 +261,17 @@ async def one_run(args, button, link, data, quit_event, recorders_class=rx.Recor
         for name in missing:
             recorders.commands.pop(name, None)
         note("starting", session=folder.name, warnings=warnings)
-        recorders.start()
-        deadline = time.monotonic() + DATA_WAIT
-        waiting = set(recorders.commands)
-        while waiting and time.monotonic() < deadline and not stopping():
-            waiting = {name for name in waiting if not recorders.ready(name)}
-            await asyncio.sleep(0.5)
+        # One at a time: the FlowTracker first, while nothing else is starting up around it.
+        waiting = set()
+        for name in sorted(recorders.commands, key=START_ORDER.index):
+            if stopping():
+                break
+            recorders.start(name)
+            deadline = time.monotonic() + DATA_WAIT
+            while not recorders.ready(name) and time.monotonic() < deadline and not stopping():
+                await asyncio.sleep(0.5)
+            if not recorders.ready(name):
+                waiting.add(name)
         if stopping():
             outcome = "cancelled"
             return outcome

@@ -9,6 +9,8 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/python3 -B /home/locke/production_scripts/flume/flume_service.py --dry-run --bench --stage-seconds 15 --settle 10
 Restart=always
 RestartSec=2
+# Signal only the service; it stops the loggers itself, between commands where it can.
+KillMode=mixed
 TimeoutStopSec=60
 
 [Install]
