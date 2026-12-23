@@ -37,6 +37,8 @@ SILENT_SECONDS = 30        # warn when a sensor writes nothing for this long
 # if the Pi goes silent. 0 = off. NOT YET PROVEN on this driver: test by unplugging USB.
 WATCHDOG_REGISTER = 0x138A
 WATCHDOG_MS = 5000
+# The driver brakes at the stop rate when that timeout trips: reach 0 within this many seconds.
+FAILSAFE_STOP_SECONDS = 10
 
 
 def rpm_to_hz(rpm):
@@ -92,8 +94,9 @@ class Motor:
 
     def set_speed(self, hz, rate):
         words = []
+        stop_rate = max(rate, math.ceil(abs(hz) / FAILSAFE_STOP_SECONDS))
         # data no., continuous operation, position, speed, change rate, stop rate, current, apply
-        for value in (0, 7, 0, hz, rate, rate, self.permille, 1):
+        for value in (0, 7, 0, hz, rate, stop_rate, self.permille, 1):
             words.extend(self.drive.words32(value))
         self._retry(lambda: self.drive.write_registers(0x0058, words))
 

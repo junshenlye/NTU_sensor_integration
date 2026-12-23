@@ -157,7 +157,8 @@ During a run a silent or exited recorder is logged and restarted; the motor carr
 
 The reviewer read in Oriental Motor's AZ function manual (HM-60262-8E) that the driver has a Modbus
 communication timeout at registers `138Ah/138Bh`: 1 to 10000 ms, **default 0 = off**; on expiry it
-raises alarm `85h` and stops the motor. **Not yet confirmed on your driver.**
+raises alarm `85h` and stops the motor. **Confirmed on your driver at 5 rpm (2026-12-23):** it brakes at
+the operation's stop rate. The alarm then has to be reset before the next run.
 
 - Set it to about 5 s before motion, and back to 0 once stopped.
 - Fix `stop_motor()` first: it sleeps 11 s without talking to the driver, which would trip the timeout.
