@@ -33,6 +33,10 @@ MAX_RPM = 150.0            # gearbox output limit
 MIN_SUPPLY_V = 21.0
 CAMERA_BYTES_PER_SECOND = 2_300_000
 SILENT_SECONDS = 30        # warn when a sensor writes nothing for this long
+# Driver's Modbus communication timeout (AZ function manual, 138Ah/138Bh): the motor stops
+# if the Pi goes silent. 0 = off. NOT YET PROVEN on this driver: test by unplugging USB.
+WATCHDOG_REGISTER = 0x138A
+WATCHDOG_MS = 5000
 
 
 def rpm_to_hz(rpm):
@@ -77,6 +81,15 @@ class Motor:
                     raise
                 self.sleep(0.2)
 
+    def set_watchdog(self, milliseconds):
+        current = self._retry(lambda: self.drive.read_u32(WATCHDOG_REGISTER))
+        if current not in (0, WATCHDOG_MS):
+            raise ModbusError(f"unexpected communication timeout value {current}; not changing it")
+        words = self.drive.words32(milliseconds)
+        self._retry(lambda: self.drive.write_registers(WATCHDOG_REGISTER, words))
+        if self._retry(lambda: self.drive.read_u32(WATCHDOG_REGISTER)) != milliseconds:
+            raise ModbusError("driver did not accept the communication timeout")
+
     def set_speed(self, hz, rate):
         words = []
         # data no., continuous operation, position, speed, change rate, stop rate, current, apply
@@ -110,15 +123,20 @@ class SimulatedDrive:
     words32 = staticmethod(AZD.words32)
 
     def __init__(self):
-        self.hz = 0
+        self.hz = self.watchdog = 0
 
     def write_registers(self, address, words):
+        if address == WATCHDOG_REGISTER:
+            self.watchdog = (words[0] << 16) | words[1]
+            return
         self.hz = (words[6] << 16) | words[7]
 
     def snapshot(self):
         return 0, 0x20, self.hz, self.hz
 
     def read_u32(self, address):
+        if address == WATCHDOG_REGISTER:
+            return self.watchdog
         return 240 if address == 0x0148 else 1
 
     def close(self):
@@ -140,6 +158,7 @@ def run_schedule(motor, plan, stopping, record, tick=lambda: None,
     """
     previous = 0
     started = False
+    motor.set_watchdog(WATCHDOG_MS)
     try:
         for number, (rpm, seconds) in enumerate(plan["stages"], 1):
             if stopping():
@@ -168,8 +187,8 @@ def run_schedule(motor, plan, stopping, record, tick=lambda: None,
             previous = target
         return True
     finally:
-        if started:
-            stop_motor(motor, plan["ramp"], sleep)
+        if not started or stop_motor(motor, plan["ramp"], sleep):
+            motor.set_watchdog(0)
 
 
 def stop_motor(motor, ramp, sleep=time.sleep):
@@ -179,7 +198,9 @@ def stop_motor(motor, ramp, sleep=time.sleep):
         try:
             speed = abs(motor.status()["command_hz"])
             motor.set_speed(0, max(100, math.ceil(speed / ramp)))
-            sleep(ramp + 1)
+            for _ in range(math.ceil(ramp) + 1):   # keep talking, or the driver times out
+                sleep(1)
+                motor.status()
         except (ModbusError, OSError) as exc:
             last = exc
             sleep(1)
@@ -207,8 +228,12 @@ class Recorders:
                                  "--output", str(folder / "flowtracker.csv")],
         }
         if plan["camera"]:
-            self.commands["camera"] = ["sh", str(HERE / "record_camera.sh"), "/dev/video0",
-                                       str(int(seconds) + 120), str(folder / "camera.mp4")]
+            (folder / "camera").mkdir(exist_ok=True)
+            self.commands["camera"] = [
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning", "-f", "v4l2",
+                "-input_format", "mjpeg", "-video_size", "1280x720", "-framerate", "30",
+                "-i", "/dev/video0", "-an", "-c:v", "copy", "-f", "segment",
+                "-segment_time", "300", "-reset_timestamps", "1", str(folder / "camera/seg_%03d.mkv")]
         self.processes, self.seen, self.warned = {}, {}, set()
 
     def start(self):
@@ -219,11 +244,23 @@ class Recorders:
                     stderr=subprocess.STDOUT, start_new_session=True)
             self.seen[name] = (0, time.monotonic())
 
+    def size(self, name):
+        if name == "camera":
+            return sum(f.stat().st_size for f in (self.folder / "camera").glob("*.mkv"))
+        path = self.folder / f"{name}.csv"
+        return path.stat().st_size if path.exists() else 0
+
+    def ready(self, name):
+        """True once real data has arrived, not just a CSV header."""
+        if name == "camera":
+            return self.size(name) > 100_000
+        path = self.folder / f"{name}.csv"
+        return path.exists() and len(path.read_text().splitlines()) > 1
+
     def tick(self):
         """Report a recorder that has exited or stopped writing. The motor keeps running."""
         for name, process in self.processes.items():
-            path = self.folder / ("camera.mp4" if name == "camera" else f"{name}.csv")
-            size = path.stat().st_size if path.exists() else 0
+            size = self.size(name)
             if size > self.seen[name][0]:
                 self.seen[name] = (size, time.monotonic())
                 self.warned.discard(name)

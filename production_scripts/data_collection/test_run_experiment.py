@@ -16,7 +16,7 @@ class Sim:
         self.target = self.rate = 0
         self.commands, self.trace = [], []
         self.alarm_at = self.stall_at = None
-        self.fail_writes = 0
+        self.fail_writes = self.watchdog = 0
 
     def clock(self):
         return self.now
@@ -29,6 +29,9 @@ class Sim:
             self.trace.append(self.speed)
 
     def write_registers(self, address, words):
+        if address == rx.WATCHDOG_REGISTER:
+            self.watchdog = (words[0] << 16) | words[1]
+            return
         if self.fail_writes:
             self.fail_writes -= 1
             raise ModbusError("simulated lost reply")
@@ -43,6 +46,8 @@ class Sim:
         return alarm, 0x20, self.target, feedback
 
     def read_u32(self, address):
+        if address == rx.WATCHDOG_REGISTER:
+            return self.watchdog
         return 227 if address == 0x0148 else 1
 
 
@@ -99,6 +104,12 @@ class ScheduleTests(unittest.TestCase):
     def test_stage_length_can_be_overridden(self):
         plan = rx.load_schedule(rx.HERE / "schedule_css.json", stage_seconds=1200)
         self.assertEqual({seconds for _, seconds in plan["stages"]}, {1200})
+
+    def test_watchdog_is_on_while_turning_and_off_after(self):
+        sim = Sim()
+        seen = []
+        run(sim, self.plan, stopping=lambda: seen.append(sim.watchdog) or sim.now > 20)
+        self.assertEqual((seen[-1], sim.watchdog), (rx.WATCHDOG_MS, 0))
 
     def test_bad_values_are_refused(self):
         with self.assertRaises(ValueError):

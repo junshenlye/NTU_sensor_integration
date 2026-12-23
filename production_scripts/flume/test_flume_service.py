@@ -1,0 +1,143 @@
+"""Counterexamples for flume_service.py. No hardware: fake button reports, recorders and motor."""
+
+import argparse
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import flume_service as fs
+
+
+def feed(button, level, start, seconds):
+    """Reports every 0.5 s, as the ESP32 sends them. Returns the end time."""
+    steps = int(seconds / 0.5)
+    for i in range(steps + 1):
+        button.update(level, start + i * 0.5)
+    return start + steps * 0.5
+
+
+class ButtonTests(unittest.TestCase):
+    def test_latched_at_boot_never_starts(self):
+        b = fs.Button()
+        now = feed(b, True, 0, 30)
+        self.assertFalse(b.wants_start(now))
+
+    def test_release_then_latch_starts_once(self):
+        b = fs.Button()
+        now = feed(b, True, feed(b, False, 0, 1) + 0.5, 2)
+        self.assertTrue(b.wants_start(now))
+        self.assertFalse(b.wants_start(feed(b, True, now + 0.5, 5)))
+
+    def test_brief_bump_does_not_start_or_stop(self):
+        b = fs.Button()
+        now = feed(b, True, feed(b, False, 0, 1) + 0.5, 1)
+        self.assertFalse(b.wants_start(now))
+        now = feed(b, False, now + 0.5, 2)
+        self.assertFalse(b.wants_stop(now))
+
+    def test_silent_esp32_requests_nothing(self):
+        b = fs.Button()
+        now = feed(b, False, 0, 10)
+        self.assertFalse(b.wants_stop(now + 5))
+
+    def test_time_without_reports_does_not_count_as_holding(self):
+        b = fs.Button()
+        feed(b, False, 0, 1)
+        b.update(True, 2)
+        b.update(True, 60)        # ESP32 was away
+        self.assertFalse(b.wants_start(60))
+
+
+class FakeLink:
+    lamp = False
+
+
+
+class FakeRecorders:
+    silent, stopped = (), 0
+
+    def __init__(self, folder, plan, seconds):
+        self.commands = {"td320": 1, "flowtracker": 1, "camera": 1}
+
+    def start(self):
+        pass
+
+    def ready(self, name):
+        return name not in self.silent
+
+    def tick(self):
+        pass
+
+    def stop(self):
+        FakeRecorders.stopped += 1
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        self.data = Path(tempfile.mkdtemp())
+        schedule = self.data / "s.json"
+        schedule.write_text(json.dumps({"ramp_seconds": 1, "current_percent": 50,
+                                        "stages": [{"rpm": 5, "minutes": 1}]}))
+        self.args = argparse.Namespace(schedule=schedule, stage_seconds=2, settle=0.3,
+                                       dry_run=True, bench=False)
+        FakeRecorders.stopped, FakeRecorders.silent = 0, ()
+        self.link = FakeLink()
+        patches = [mock.patch.object(fs, "under_voltage", lambda: False),
+                   mock.patch.object(fs, "SENSOR_PORTS", {"camera": "/dev/null"})]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_once(self, button=None, quit_event=None):
+        return fs.one_run(self.args, button or fs.Button(), self.link, self.data,
+                          quit_event or threading.Event(), FakeRecorders)
+
+    def test_complete_run_leaves_a_complete_folder(self):
+        self.assertEqual(self.run_once(), "complete")
+        folder, = (self.data / "sessions").iterdir()
+        for name in ("run.json", "events.jsonl", "motor.csv", "summary.json"):
+            self.assertTrue((folder / name).exists(), name)
+        self.assertEqual((FakeRecorders.stopped, self.link.lamp), (1, False))
+        summary = json.loads((folder / "summary.json").read_text())
+        self.assertEqual((summary["outcome"], folder.name[:6]), ("complete", "S0001_"))
+
+    def test_silent_sensor_refuses_before_the_motor(self):
+        FakeRecorders.silent = ("td320",)
+        with mock.patch.object(fs.time, "monotonic", side_effect=iter(range(0, 9000, 50))):
+            self.assertEqual(self.run_once(), "refused")
+        folder, = (self.data / "sessions").iterdir()
+        self.assertFalse((folder / "motor.csv").exists())
+        self.assertEqual(FakeRecorders.stopped, 1)
+
+    def test_missing_sensor_is_refused_without_a_folder(self):
+        with mock.patch.object(fs, "SENSOR_PORTS", {"td320": "/nonexistent"}):
+            self.assertEqual(self.run_once(), "refused")
+        self.assertFalse((self.data / "sessions").exists())
+        self.assertFalse(self.link.lamp)
+
+    def test_shutdown_during_settle_cancels(self):
+        quit_event = threading.Event()
+        quit_event.set()
+        self.assertEqual(self.run_once(quit_event=quit_event), "cancelled")
+        self.assertEqual(FakeRecorders.stopped, 1)
+
+
+class PowerCutTests(unittest.TestCase):
+    def test_interrupted_session_is_marked_and_logged(self):
+        data = Path(tempfile.mkdtemp())
+        folder = fs.next_folder(data)
+        (folder / "motor.csv").write_text("a,b\n1,2\n")
+        journal = fs.Journal(data / "system_events.jsonl")
+        journal.write("pi", "motor_stage")
+        with open(journal.path, "a") as log:
+            log.write('{"utc": "half a li')          # cut mid-write
+        fs.recover(data, journal)
+        self.assertEqual(json.loads((folder / "summary.json").read_text())["outcome"], "interrupted")
+        self.assertIn('"clean_shutdown_before": false', journal.path.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

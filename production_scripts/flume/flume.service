@@ -1,0 +1,15 @@
+[Unit]
+Description=Flume recorder: ESP32 button, sensors, camera and motor
+StartLimitIntervalSec=0
+
+[Service]
+User=locke
+Environment=PYTHONUNBUFFERED=1
+# SIMULATED MOTOR and bench mode. Remove the four options only after the motor tests in SYSTEM_DESIGN.md.
+ExecStart=/usr/bin/python3 -B /home/locke/production_scripts/flume/flume_service.py --dry-run --bench --stage-seconds 15 --settle 10
+Restart=always
+RestartSec=2
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target
