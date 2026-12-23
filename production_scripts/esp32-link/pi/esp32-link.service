@@ -1,0 +1,13 @@
+[Unit]
+Description=Heartbeat from the Pi to the ESP32
+StartLimitIntervalSec=0
+
+[Service]
+User=locke
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /home/locke/production_scripts/esp32-link/pi/link.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
