@@ -13,6 +13,7 @@ own folder, <data>/sessions/S0001_YYYYMMDD-HHMMSS/, holding events, motor, senso
 """
 
 import argparse
+import asyncio
 import collections
 import csv
 import fcntl
@@ -22,7 +23,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +40,8 @@ SENSOR_PORTS = {
     "camera": "/dev/video0",
 }
 
+DATA_WAIT = 40          # seconds for every recorder to deliver its first data
+
 
 def utc():
     return datetime.now(timezone.utc).isoformat()
@@ -51,7 +53,6 @@ class Journal:
     def __init__(self, path):
         self.path, self.session = Path(path), None
         self.recent = collections.deque(maxlen=40)
-        self.lock = threading.Lock()
 
     def last_event(self):
         """The last complete line's event name, or None for a new log."""
@@ -67,30 +68,27 @@ class Journal:
     def write(self, source, event, **more):
         line = json.dumps({"utc": utc(), "monotonic_s": round(time.monotonic(), 2),
                            "source": source, "event": event, **more}) + "\n"
-        with self.lock:
-            print(line, end="", flush=True)
-            with open(self.path, "a") as log:
-                log.write(line)
-                log.flush()
-                os.fsync(log.fileno())
-            self.recent.append(line)
-            if self.session:
-                self.session.write(line)
-                self.session.flush()
+        print(line, end="", flush=True)
+        with open(self.path, "a") as log:
+            log.write(line)
+            log.flush()
+            os.fsync(log.fileno())
+        self.recent.append(line)
+        if self.session:
+            self.session.write(line)
+            self.session.flush()
 
     def open_session(self, folder):
         """Starts the session's copy with what led up to it, including the button press."""
-        with self.lock:
-            self.session = open(folder / "events.jsonl", "w")
-            self.session.writelines(self.recent)
-            self.session.flush()
+        self.session = open(folder / "events.jsonl", "w")
+        self.session.writelines(self.recent)
+        self.session.flush()
 
     def close_session(self):
-        with self.lock:
-            if self.session:
-                os.fsync(self.session.fileno())
-                self.session.close()
-                self.session = None
+        if self.session:
+            os.fsync(self.session.fileno())
+            self.session.close()
+            self.session = None
 
 
 def summarise(folder, outcome, **more):
@@ -147,18 +145,20 @@ class Button:
         return self._held(False, self.stop_after, now)
 
 
-class Link(threading.Thread):
-    """Owns the ESP32 port: reads the button, sends the lamp. Reconnects if unplugged."""
+class Link:
+    """Owns the ESP32 port: reads the button, sends the lamp. Reconnects if unplugged.
+
+    One asyncio task, no threads: it runs whenever the rest of the service is awaiting.
+    """
 
     def __init__(self, button, port=ESP32_PORT, journal=None):
-        super().__init__(daemon=True)
         self.button, self.port, self.journal = button, port, journal
         self.lamp = False      # a plain white light: on while recording
 
-    def run(self):
+    async def run(self):
         while True:
             try:
-                with serial.Serial(self.port, 115200, timeout=0.05, write_timeout=1,
+                with serial.Serial(self.port, 115200, timeout=0, write_timeout=1,
                                    exclusive=True) as port:
                     sent, last, buffer = None, 0.0, b""
                     while True:
@@ -166,21 +166,22 @@ class Link(threading.Thread):
                         *lines, buffer = buffer.split(b"\n")
                         now = time.monotonic()
                         for line in lines:
-                            text = line.strip().decode("ascii", "replace")
-                            if text in ("BTN 0", "BTN 1"):
-                                self.button.update(text == "BTN 1", now)
-                            elif text.startswith("EV ") and self.journal:
-                                parts = text.split(" ", 3)
-                                if len(parts) == 4:
-                                    self.journal.write("esp32", parts[3], esp32_boot=parts[1],
-                                                       esp32_ms=parts[2])
-                        want = self.lamp
-                        if want != sent or now - last >= 1:
-                            port.write(b"LAMP 1\n" if want else b"LAMP 0\n")
-                            sent, last = want, now
+                            self.handle(line.strip().decode("ascii", "replace"), now)
+                        if self.lamp != sent or now - last >= 1:
+                            port.write(b"LAMP 1\n" if self.lamp else b"LAMP 0\n")
+                            sent, last = self.lamp, now
+                        await asyncio.sleep(0.05)
             except (serial.SerialException, OSError) as exc:
                 print(f"ESP32 link lost: {exc}", flush=True)
-                time.sleep(2)
+                await asyncio.sleep(2)
+
+    def handle(self, text, now):
+        if text in ("BTN 0", "BTN 1"):
+            self.button.update(text == "BTN 1", now)
+        elif text.startswith("EV ") and self.journal:
+            parts = text.split(" ", 3)
+            if len(parts) == 4:
+                self.journal.write("esp32", parts[3], esp32_boot=parts[1], esp32_ms=parts[2])
 
 
 def under_voltage():
@@ -215,7 +216,7 @@ def next_folder(data):
     return folder
 
 
-def one_run(args, button, link, data, quit_event, recorders_class=rx.Recorders, journal=None):
+async def one_run(args, button, link, data, quit_event, recorders_class=rx.Recorders, journal=None):
     """One press: checks, recorders, settle, motor, tidy up. Returns the outcome."""
     journal = journal or Journal(data / "system_events.jsonl")
     plan = rx.load_schedule(args.schedule, args.stage_seconds)
@@ -260,11 +261,11 @@ def one_run(args, button, link, data, quit_event, recorders_class=rx.Recorders, 
             recorders.commands.pop(name, None)
         note("starting", session=folder.name, warnings=warnings)
         recorders.start()
-        deadline = time.monotonic() + 40
+        deadline = time.monotonic() + DATA_WAIT
         waiting = set(recorders.commands)
         while waiting and time.monotonic() < deadline and not stopping():
             waiting = {name for name in waiting if not recorders.ready(name)}
-            time.sleep(0.5)
+            await asyncio.sleep(0.5)
         if stopping():
             outcome = "cancelled"
             return outcome
@@ -281,7 +282,7 @@ def one_run(args, button, link, data, quit_event, recorders_class=rx.Recorders, 
                 outcome = "cancelled"
                 return outcome
             watch()
-            time.sleep(0.2)
+            await asyncio.sleep(0.2)
         with open(folder / "motor.csv", "w", newline="") as handle:
             writer = csv.writer(handle)
             writer.writerow(["received_utc", "monotonic_s", "stage", "target_rpm", "actual_rpm",
@@ -299,7 +300,7 @@ def one_run(args, button, link, data, quit_event, recorders_class=rx.Recorders, 
                 handle.flush()
 
             motor = rx.Motor(drive, plan["current"])
-            done = rx.run_schedule(motor, plan, stopping, record, watch)
+            done = await rx.run_schedule(motor, plan, stopping, record, watch)
         outcome = "complete" if done else "stopped"
         return outcome
     except (ModbusError, OSError) as exc:
@@ -317,7 +318,7 @@ def one_run(args, button, link, data, quit_event, recorders_class=rx.Recorders, 
         drive.close()
 
 
-def main():
+async def serve():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--schedule", default=rx.HERE / "schedule_css.json")
@@ -346,28 +347,29 @@ def main():
             try:
                 motor = rx.Motor(drive, 100)
                 if motor.status()["command_hz"]:
-                    rx.stop_motor(motor, 10)
+                    await rx.stop_motor(motor, 10)
                     motor.set_watchdog(0)
             finally:
                 drive.close()
         except (ModbusError, OSError) as exc:
             print(f"motor driver not reachable yet: {exc}", flush=True)
 
-    quit_event = threading.Event()
+    quit_event = asyncio.Event()
     for number in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(number, lambda *_: quit_event.set())
+        asyncio.get_running_loop().add_signal_handler(number, quit_event.set)
     button = Button()
     link = Link(button, journal=journal)
-    link.start()
+    link_task = asyncio.create_task(link.run())
     journal.write("pi", "ready", dry_run=args.dry_run, bench=args.bench)
     while not quit_event.is_set():
         if button.wants_start(time.monotonic()):
-            one_run(args, button, link, args.data, quit_event, journal=journal)
+            await one_run(args, button, link, args.data, quit_event, journal=journal)
             button.armed = False   # must be released before the next run
-        time.sleep(0.1)
+        await asyncio.sleep(0.1)
+    link_task.cancel()
     journal.write("pi", "service_stop")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(asyncio.run(serve()))

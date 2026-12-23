@@ -1,9 +1,9 @@
 """Counterexamples for flume_service.py. No hardware: fake button reports, recorders and motor."""
 
 import argparse
+import asyncio
 import json
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -92,8 +92,8 @@ class RunTests(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def run_once(self, button=None, quit_event=None):
-        return fs.one_run(self.args, button or fs.Button(), self.link, self.data,
-                          quit_event or threading.Event(), FakeRecorders)
+        return asyncio.run(fs.one_run(self.args, button or fs.Button(), self.link, self.data,
+                                      quit_event or asyncio.Event(), FakeRecorders))
 
     def test_complete_run_leaves_a_complete_folder(self):
         self.assertEqual(self.run_once(), "complete")
@@ -106,7 +106,7 @@ class RunTests(unittest.TestCase):
 
     def test_silent_sensor_refuses_before_the_motor(self):
         FakeRecorders.silent = ("td320",)
-        with mock.patch.object(fs.time, "monotonic", side_effect=iter(range(0, 9000, 50))):
+        with mock.patch.object(fs, "DATA_WAIT", 0.6):
             self.assertEqual(self.run_once(), "refused")
         folder, = (self.data / "sessions").iterdir()
         self.assertFalse((folder / "motor.csv").exists())
@@ -119,7 +119,7 @@ class RunTests(unittest.TestCase):
         self.assertFalse(self.link.lamp)
 
     def test_shutdown_during_settle_cancels(self):
-        quit_event = threading.Event()
+        quit_event = asyncio.Event()
         quit_event.set()
         self.assertEqual(self.run_once(quit_event=quit_event), "cancelled")
         self.assertEqual(FakeRecorders.stopped, 1)

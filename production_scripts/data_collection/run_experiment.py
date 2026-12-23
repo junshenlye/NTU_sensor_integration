@@ -12,6 +12,7 @@ Edit the schedule file to change speeds and durations.
 """
 
 import argparse
+import asyncio
 import csv
 import json
 import math
@@ -153,8 +154,8 @@ def check_health(state):
         raise ModbusError(f"motor supply {state['supply_v']:.1f} V is below {MIN_SUPPLY_V} V")
 
 
-def run_schedule(motor, plan, stopping, record, tick=lambda: None,
-                 clock=time.monotonic, sleep=time.sleep):
+async def run_schedule(motor, plan, stopping, record, tick=lambda: None,
+                 clock=time.monotonic, sleep=asyncio.sleep):
     """Run every stage, then ramp to zero. Returns True if all stages completed.
 
     The ramp to zero also happens after a stop request or any error.
@@ -186,15 +187,15 @@ def run_schedule(motor, plan, stopping, record, tick=lambda: None,
                         raise ModbusError(
                             f"motor is not holding speed: {state['feedback_hz']} Hz, wanted {target} Hz")
                 tick()
-                sleep(1)
+                await sleep(1)
             previous = target
         return True
     finally:
-        if not started or stop_motor(motor, plan["ramp"], sleep):
+        if not started or await stop_motor(motor, plan["ramp"], sleep):
             motor.set_watchdog(0)
 
 
-def stop_motor(motor, ramp, sleep=time.sleep):
+async def stop_motor(motor, ramp, sleep=asyncio.sleep):
     print(f"ramping down over {ramp:g} s", flush=True)
     last = "no reply"
     for _ in range(3):
@@ -202,11 +203,11 @@ def stop_motor(motor, ramp, sleep=time.sleep):
             speed = abs(motor.status()["command_hz"])
             motor.set_speed(0, max(100, math.ceil(speed / ramp)))
             for _ in range(math.ceil(ramp) + 1):   # keep talking, or the driver times out
-                sleep(1)
+                await sleep(1)
                 motor.status()
         except (ModbusError, OSError) as exc:
             last = exc
-            sleep(1)
+            await sleep(1)
         try:
             state = motor.status()
             if state["command_hz"] == 0 and abs(state["feedback_hz"]) <= 20:
@@ -337,7 +338,7 @@ def main():
             try:
                 recorders.start()
                 print(f"recording to {folder}", flush=True)
-                done = run_schedule(motor, plan, lambda: bool(stop), record, recorders.tick)
+                done = asyncio.run(run_schedule(motor, plan, lambda: bool(stop), record, recorders.tick))
             finally:
                 recorders.stop()
         print("sequence complete" if done else "stopped before the end", flush=True)

@@ -1,5 +1,6 @@
 """Tests for run_experiment.py with a simulated driver and clock. No hardware, no motion."""
 
+import asyncio
 import unittest
 
 import run_experiment as rx
@@ -21,7 +22,7 @@ class Sim:
     def clock(self):
         return self.now
 
-    def sleep(self, seconds):
+    async def sleep(self, seconds):
         for _ in range(round(seconds * 10)):
             self.now = round(self.now + 0.1, 1)
             step = self.rate * 0.1
@@ -52,9 +53,9 @@ class Sim:
 
 
 def run(sim, plan, stopping=lambda: False):
-    motor = rx.Motor(sim, plan["current"], sleep=sim.sleep)
-    return rx.run_schedule(motor, plan, stopping, lambda *a: None,
-                           clock=sim.clock, sleep=sim.sleep)
+    motor = rx.Motor(sim, plan["current"], sleep=lambda _: None)
+    return asyncio.run(rx.run_schedule(motor, plan, stopping, lambda *a: None,
+                                       clock=sim.clock, sleep=sim.sleep))
 
 
 class ScheduleTests(unittest.TestCase):
