@@ -6,12 +6,19 @@
 //
 // The Pi is "alive" if it spoke in the last 3 s. Latching while it is not does nothing but log it.
 // It keeps no run state, so a restart is harmless. If the Pi is silent for 5 s the lamp goes off.
+// With src/secrets.h present it also joins Wi-Fi and broadcasts the same events, plus its state once a
+// second, on UDP port 47800, so the boot can be followed before the Pi is up. It takes no commands there.
 // Wiring: button between GPIO23 and GND; 24-LED ring data on GPIO13.
 
 #include <Arduino.h>
 #include <Adafruit_NeoPixel.h>
 #include <Preferences.h>
 #include <esp_system.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
+#if __has_include("secrets.h")
+#include "secrets.h"      // WIFI_SSID, WIFI_PASSWORD (not in git: the repo is public)
+#endif
 
 constexpr int BUTTON_PIN = 23;
 constexpr int RING_PIN = 13;
@@ -25,25 +32,75 @@ static uint32_t changedAt = 0, lastSent = 0, lastHeard = 0;
 static bool piAlive = false, heard = false;
 static uint32_t boot = 0;
 
-// Event log: the newest 32 events, sent once the Pi is listening.
+// Event log: the newest 32 events. The Pi (serial) and Wi-Fi each read it at their own pace.
 constexpr int LOG_N = 32;
 static char logLines[LOG_N][64];
-static int logHead = 0, logCount = 0;
+static uint32_t written = 0, serialRead = 0, wifiRead = 0;
 
 static void event(const char *text) {
-  snprintf(logLines[(logHead + logCount) % LOG_N], 64, "EV %lu %lu %s",
+  snprintf(logLines[written % LOG_N], 64, "EV %lu %lu %s",
            (unsigned long)boot, (unsigned long)millis(), text);
-  if (logCount < LOG_N) logCount++;
-  else logHead = (logHead + 1) % LOG_N;      // full: drop the oldest
+  written++;
+}
+
+// The next unread line, or nullptr. A reader that fell 32 behind skips the oldest.
+static const char *next(uint32_t &read) {
+  if (written - read > LOG_N) read = written - LOG_N;
+  return read == written ? nullptr : logLines[read++ % LOG_N];
 }
 
 static void flushLog() {
-  while (piAlive && logCount) {
-    Serial.println(logLines[logHead]);
-    logHead = (logHead + 1) % LOG_N;
-    logCount--;
+  if (!piAlive) return;
+  while (const char *line = next(serialRead)) Serial.println(line);
+}
+
+#ifdef WIFI_SSID
+static WiFiUDP udp;
+static uint32_t lastBeat = 0;
+
+static void broadcast(const char *text) {
+  udp.beginPacket(IPAddress(255, 255, 255, 255), 47800);
+  udp.print(text);
+  udp.endPacket();
+}
+
+static void wifiStart() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);     // returns at once: the button never waits for Wi-Fi
+}
+
+static void wifiLoop() {
+  static bool up = false;
+  static uint32_t told = 0;
+  bool now = WiFi.status() == WL_CONNECTED;
+  if (now != up) {
+    up = now;
+    char text[40];
+    if (up) snprintf(text, sizeof text, "wifi connected %s", WiFi.localIP().toString().c_str());
+    else snprintf(text, sizeof text, "wifi lost");
+    event(text);
+  }
+  if (!up && millis() - told >= 15000) {   // 1 = network not found, 4 = refused, 6 = not connected
+    told = millis();
+    char text[24];
+    snprintf(text, sizeof text, "wifi status=%d", (int)WiFi.status());
+    event(text);
+  }
+  if (!up) return;
+  while (const char *line = next(wifiRead)) broadcast(line);
+  if (millis() - lastBeat >= 1000) {
+    lastBeat = millis();
+    char beat[96];
+    snprintf(beat, sizeof beat, "HB %lu %lu button=%d lamp=%d pi=%d rssi=%d",
+             (unsigned long)boot, (unsigned long)millis(), level, lamp, piAlive, (int)WiFi.RSSI());
+    broadcast(beat);
   }
 }
+#else
+static void wifiStart() {}
+static void wifiLoop() {}
+#endif
 
 static void show(bool on) {
   ring.fill(on ? ring.Color(BRIGHT, BRIGHT, BRIGHT) : 0);
@@ -78,6 +135,7 @@ void setup() {
   snprintf(text, sizeof text, "boot reset_reason=%d button=%d", (int)esp_reset_reason(), level);
   event(text);
   sendLevel();
+  wifiStart();
 }
 
 void loop() {
@@ -117,4 +175,5 @@ void loop() {
   }
   if (lamp && millis() - lastHeard > 5000) setLamp(false);
   flushLog();
+  wifiLoop();
 }

@@ -38,15 +38,28 @@ def tail(path, lines, chunk=200_000):
         return []
 
 
-def table(path, points=None):
-    """CSV rows as dicts: the last row, or about `points` rows spread over the file."""
+def table(path):
+    """All complete CSV rows as dicts."""
     try:
-        rows = [r for r in csv.DictReader(open(path, errors="replace")) if None not in r.values()]
+        with open(path, errors="replace") as handle:
+            return [r for r in csv.DictReader(handle) if None not in r.values()]
     except (OSError, csv.Error):  # a power cut can leave NUL bytes in a file
         return []
-    if points is None:
-        return rows[-1:]
-    return rows[::max(1, len(rows) // points)]
+
+
+def series(rows, field, points=300):
+    """[seconds since 1970, value] pairs, thinned to about `points`, always with the newest."""
+    out = []
+    for row in rows:
+        try:
+            when = datetime.fromisoformat(row["received_utc"]).timestamp()
+        except (KeyError, ValueError):
+            continue
+        value = number(row.get(field))
+        if value is not None:
+            out.append([round(when, 1), value])
+    step = max(1, math.ceil(len(out) / points))
+    return out[::-1][::step][::-1]
 
 
 def age(stamp):
@@ -118,22 +131,18 @@ def session(root):
         summary = None
     outcome = "running" if summary is None else \
         str(summary.get("outcome", "unknown") if isinstance(summary, dict) else "unknown")
+    motor = table(folder / "motor.csv")
     out = {"name": folder.name, "outcome": outcome,
-           "motor": [], "turbidity": [], "sensors": {}}
-    out["motor"] = [{"target": number(r.get("target_rpm")), "actual": number(r.get("actual_rpm"))}
-                    for r in table(folder / "motor.csv", 150)]
-    last = table(folder / "motor.csv")
-    out["motor_now"] = last[0] if last else None
-    for name, fields in (("td320", ["turbidity_ftu", "temperature_deg_c"]),
-                         ("flowtracker", ["temperature_c", "battery_v"])):
-        path = folder / f"{name}.csv"
-        row = table(path)
-        rows = len(table(path, 10 ** 9))
+           "motor_now": motor[-1] if motor else None, "sensors": {},
+           "series": {"target_rpm": series(motor, "target_rpm"), "actual_rpm": series(motor, "actual_rpm")}}
+    for name, fields in (("td320", {"turbidity_ftu": "turbidity", "temperature_deg_c": "water_c"}),
+                         ("flowtracker", {"temperature_c": "tracker_c", "battery_v": "tracker_v"})):
+        rows = table(folder / f"{name}.csv")
         out["sensors"][name] = {
-            "rows": rows, "age_s": age(row[0]["received_utc"]) if row else None,
-            "values": {f: number(row[0].get(f)) for f in fields} if row else {}}
+            "rows": len(rows), "age_s": age(rows[-1].get("received_utc")) if rows else None,
+            "values": {f: number(rows[-1].get(f)) for f in fields} if rows else {}}
+        out["series"].update({key: series(rows, field) for field, key in fields.items()})
     out["sensors"]["flowtracker"]["boot_screens"] = read(folder / "flowtracker.log").count("YBOOT")
-    out["turbidity"] = [number(r.get("turbidity_ftu")) for r in table(folder / "td320.csv", 150)]
     videos = list((folder / "camera").glob("*.mkv"))
     out["sensors"]["camera"] = {
         "megabytes": round(sum(v.stat().st_size for v in videos) / 1e6, 1),
@@ -170,6 +179,7 @@ def status():
                     "detail": {k: v for k, v in e.items() if k in
                                ("recorder", "stage", "target_rpm", "outcome", "problems", "by", "error")}}
                    for e in events[-40:]][::-1],
+        "journal": run(["journalctl", "-u", "flume", "-n", "40", "--no-pager"]).splitlines()[-40:],
         "files": sorted(p.name for p in HERE.iterdir() if p.is_file()),
     }
 

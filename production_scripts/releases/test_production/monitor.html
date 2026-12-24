@@ -3,26 +3,33 @@
 <title>Flume monitor</title>
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--ink:#17202a;--dim:#64748b;--line:#dde3ea;--ok:#157f3b;--bad:#c0262d;--a:#2563eb;--b:#d97706}
-@media(prefers-color-scheme:dark){:root{--bg:#10141a;--card:#191f27;--ink:#e6edf3;--dim:#93a1b1;--line:#2b3440;--ok:#4ade80;--bad:#f87171;--a:#60a5fa;--b:#fbbf24}}
+@media(prefers-color-scheme:dark){:root{--bg:#10141a;--card:#191f27;--ink:#e6edf3;--dim:#93a1b1;--line:#2b3440;--ok:#4ade80;--bad:#f87171;--a:#3b82f6;--b:#d97706}}
 body{margin:0;padding:16px;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif}
 h1{font-size:20px;margin:0 0 4px}h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:0 0 8px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto}
 .wide{grid-column:1/-1}.ok{color:var(--ok);font-weight:600}.bad{color:var(--bad);font-weight:600}.dim{color:var(--dim)}
-table{border-collapse:collapse;width:100%}td{padding:2px 8px 2px 0;vertical-align:top}svg{width:100%;height:120px}
+table{border-collapse:collapse;width:100%}td{padding:2px 8px 2px 0;vertical-align:top}svg{display:block;width:100%;height:170px;touch-action:pan-y}
+svg text{fill:var(--dim);font-size:11px;font-variant-numeric:tabular-nums}
+.tiles,.charts,.logs{grid-column:1/-1;display:grid;gap:12px}
+.tiles{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}.charts,.logs{grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr))}
+.big{font-size:40px;font-weight:650;line-height:1.15}.big small{font-size:16px;color:var(--dim);font-weight:400;margin-left:4px}
+.stale{border:2px solid var(--bad)}.stale .big{color:var(--dim)}
+.key{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:4px}.read{min-height:20px;margin-top:4px}
+.logs .card{max-height:380px}
 .flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.box{border:1px solid var(--line);border-radius:8px;padding:8px 10px}
-pre{margin:0;font-size:12px}
+pre{margin:0;font-size:12px}#journal{white-space:pre-wrap;overflow-wrap:anywhere}
 </style></head><body>
 <h1>Flume monitor</h1><div id="head" class="dim">connecting…</div>
 <div class="grid">
+<div class="tiles" id="tiles"></div>
+<div class="charts" id="charts"></div>
 <div class="card"><h2>Raspberry Pi</h2><table id="pi"></table></div>
 <div class="card"><h2>Service (systemd)</h2><table id="svc"></table></div>
 <div class="card"><h2>ESP32</h2><table id="esp"></table></div>
 <div class="card"><h2>Connected devices</h2><table id="ports"></table></div>
 <div class="card"><h2>Current or last run</h2><table id="run"></table></div>
 <div class="card"><h2>Sensors in that run</h2><table id="sens"></table></div>
-<div class="card wide"><h2>Motor rpm: <span style="color:var(--a)">target</span> and <span style="color:var(--b)">measured</span></h2><div id="motor"></div></div>
-<div class="card wide"><h2>Turbidity (FTU)</h2><div id="turb"></div></div>
 <div class="card wide"><h2>What talks to what</h2>
 <div class="flow"><div class="box"><b>REC button</b><br>white lamp</div>⇄<div class="box"><b>ESP32</b></div>⇄ USB: BTN, LAMP ⇄<div class="box"><b>Pi: flume.service</b><br>decides everything</div></div>
 <div class="flow" style="margin-top:8px"><div class="box">flume.service</div>→ RS-485 →<div class="box">Motor driver → motor</div></div>
@@ -30,19 +37,78 @@ pre{margin:0;font-size:12px}
 <div class="flow" style="margin-top:8px"><div class="box">this screen</div>← reads only ←<div class="box">logs, session files, system state</div></div>
 <p class="dim">Switch on → standby · latch 2 s → checks → sensors one at a time → lamp on → settle → motor stages → release 3 s → data saved → Pi shuts down → wait 60 s → switch off</p></div>
 <div class="card"><h2>Files</h2><pre id="files"></pre></div>
-<div class="card" style="grid-column:span 2;max-height:380px"><h2>Events, newest first</h2><table id="ev"></table></div>
+<div class="logs">
+<div class="card"><h2>Events, newest first</h2><table id="ev"></table></div>
+<div class="card"><h2>Service journal (flume.service), newest first</h2><pre id="journal"></pre></div>
+</div>
 </div>
 <script>
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??"–").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
 const mark=(good,text)=>`<span class="${good?"ok":"bad"}">${esc(text)}</span>`;
 const rows=(id,list)=>$(id).innerHTML=list.map(r=>`<tr><td class="dim">${esc(r[0])}</td><td>${r[1]}</td></tr>`).join("");
-function chart(id,series){
-  const all=series.flatMap(s=>s.v).filter(v=>v!=null);
-  if(!all.length){$(id).innerHTML='<span class="dim">no data yet</span>';return}
-  const max=Math.max(...all)*1.05||1,min=Math.min(0,...all);
-  $(id).innerHTML=`<svg viewBox="0 0 600 120" preserveAspectRatio="none">`+series.map(s=>`<polyline fill="none" stroke="var(--${s.c})" stroke-width="2" vector-effect="non-scaling-stroke" points="${s.v.map((v,i)=>v==null?"":`${i*600/Math.max(1,s.v.length-1)},${118-(v-min)/(max-min)*114}`).join(" ")}"/>`).join("")+`</svg><span class="dim">max ${(max/1.05).toFixed(1)}</span>`;
+// [key, label, unit, decimals, stale after seconds]
+const TILES=[["turbidity","Turbidity","FTU",1,15],["water_c","Water temperature (TD320)","°C",2,15],["tracker_c","FlowTracker temperature","°C",2,15],["tracker_v","FlowTracker supply","V",1,15],["actual_rpm","Motor speed","rpm",2,10]];
+// lines are [key, name, colour]; span is the smallest y range, so that noise does not look like change
+const CHARTS=[
+ {title:"Turbidity",unit:"FTU",dp:1,span:10,gap:15,lines:[["turbidity","turbidity","a"]]},
+ {title:"Temperature",unit:"°C",dp:2,span:1,gap:15,lines:[["water_c","water (TD320)","a"],["tracker_c","FlowTracker","b"]]},
+ {title:"FlowTracker supply voltage",unit:"V",dp:1,span:1,gap:15,lines:[["tracker_v","supply","a"]]},
+ {title:"Motor speed",unit:"rpm",dp:2,span:5,gap:10,lines:[["target_rpm","target","a"],["actual_rpm","measured","b"]]}];
+const clock=t=>new Date(t*1000).toISOString().slice(11,19);
+let data={},domain=[0,1],hover=null;
+$("charts").innerHTML=CHARTS.map((c,i)=>`<div class="card"><h2>${c.title} (${c.unit})</h2><div>${c.lines.length>1?c.lines.map(l=>`<span class="key" style="background:var(--${l[2]})"></span>${l[1]} &nbsp; `).join(""):""}</div><div id="c${i}"></div><div class="read dim" id="r${i}"></div></div>`).join("");
+
+function tiles(now,live,offline){
+  $("tiles").innerHTML=TILES.map(([key,label,unit,dp,limit])=>{
+    const last=(data[key]||[]).at(-1),old=last?Math.max(0,Math.round(now-last[0])):null;
+    const stale=offline||live&&old!=null&&old>limit;
+    let note=!last?"no data yet":live?`${old} s ago`:`run finished · ${clock(last[0])} UTC`;
+    if(stale)note=offline?"STALE · Pi not answering":`STALE · ${old} s old`;
+    const target=key==="actual_rpm"&&(data.target_rpm||[]).at(-1);
+    return `<div class="card${stale?" stale":""}"><h2>${label}</h2><div class="big">${last?last[1].toFixed(dp):"–"}<small>${unit}</small></div>${target?`<div class="dim">target ${target[1]} rpm</div>`:""}<div class="${stale?"bad":"dim"}">${note}</div></div>`;
+  }).join("");
 }
+
+function draw(){
+  const [t0,t1]=domain;
+  CHARTS.forEach((c,i)=>{
+    const box=$("c"+i),all=c.lines.flatMap(l=>data[l[0]]||[]).map(p=>p[1]);
+    if(!all.length){box.innerHTML='<span class="dim">no data yet</span>';$("r"+i).textContent="";return}
+    const W=Math.max(260,box.clientWidth),H=170,L=46,R=8,T=8,B=34;
+    let lo=Math.min(...all),hi=Math.max(...all);
+    const pad=Math.max(c.span-(hi-lo),(hi-lo)*.1)/2;
+    lo=lo>=0?Math.max(0,lo-pad):lo-pad;hi+=pad;
+    const x=t=>L+(t-t0)/(t1-t0)*(W-L-R),y=v=>T+(hi-v)/(hi-lo)*(H-T-B);
+    let out="";
+    for(let k=0;k<=3;k++){const v=lo+(hi-lo)*k/3;out+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end">${v.toFixed(hi-lo<5?2:hi-lo<50?1:0)}</text>`}
+    const n=W<400?2:4;
+    for(let k=0;k<=n;k++){const t=t0+(t1-t0)*k/n;out+=`<text x="${x(t)}" y="${H-18}" text-anchor="${k===0?"start":k===n?"end":"middle"}">${clock(t)}</text>`}
+    out+=`<text x="${(L+W-R)/2}" y="${H-3}" text-anchor="middle">time (UTC)</text>`;
+    for(const [key,,colour] of c.lines){
+      const p=data[key]||[];
+      // break the line where samples are missing
+      const steps=p.slice(1).map((q,j)=>q[0]-p[j][0]).sort((m,n)=>m-n),gap=Math.max(c.gap,2.5*(steps[steps.length>>1]||0));
+      const path=p.map((q,j)=>`${j&&q[0]-p[j-1][0]<=gap?"L":"M"}${x(q[0]).toFixed(1)},${y(q[1]).toFixed(1)}`).join("");
+      out+=`<path d="${path}" fill="none" stroke="var(--${colour})" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+      if(p.length)out+=`<circle cx="${x(p.at(-1)[0])}" cy="${y(p.at(-1)[1])}" r="3.5" fill="var(--${colour})"/>`;
+    }
+    let text="";
+    if(hover!=null){
+      const t=t0+hover*(t1-t0);
+      out+=`<line x1="${x(t)}" x2="${x(t)}" y1="${T}" y2="${H-B}" stroke="var(--dim)"/>`;
+      text=clock(t)+" UTC · "+c.lines.map(([key,name])=>{
+        const near=(data[key]||[]).reduce((m,q)=>!m||Math.abs(q[0]-t)<Math.abs(m[0]-t)?q:m,null);
+        return `${name} ${near&&Math.abs(near[0]-t)<=c.gap?near[1].toFixed(c.dp)+" "+c.unit:"–"}`}).join(" · ");
+    }
+    box.innerHTML=`<svg viewBox="0 0 ${W} ${H}">${out}</svg>`;
+    $("r"+i).textContent=text;
+    box.onpointermove=box.onpointerdown=e=>{const r=box.getBoundingClientRect();hover=Math.min(1,Math.max(0,(e.clientX-r.left-L*r.width/W)/((W-L-R)*r.width/W)));draw()};
+    box.onpointerleave=e=>{if(e.pointerType==="mouse"){hover=null;draw()}};
+  });
+}
+addEventListener("resize",draw);
+let seen={now:0,at:0,live:false};
 async function tick(){
   try{
     const d=await (await fetch("/status",{signal:AbortSignal.timeout(6000)})).json();
@@ -60,12 +126,16 @@ async function tick(){
       rows("run",[["session",esc(r.name)],["state",mark(["running","complete","stopped"].includes(r.outcome),r.outcome)],["stage",esc(m?`${m.stage} of 9, ${m.target_rpm} rpm`:null)],["measured",esc(m?m.actual_rpm+" rpm":null)],["motor supply",esc(m?m.supply_v+" V":null)],["alarm",m?mark(m.alarm==="0",m.alarm):"–"]]);
       const q=r.sensors,fresh=(a,n)=>live?mark(a!=null&&a<n,a==null?"no data":a+" s ago"):esc(a==null?"no data":"finished");
       rows("sens",[["FlowTracker",`${q.flowtracker.rows} rows · ${fresh(q.flowtracker.age_s,15)}`],["its supply",esc(q.flowtracker.values.battery_v)+" V"],["reboot screens",mark(!q.flowtracker.boot_screens,q.flowtracker.boot_screens)],["Turbidity",`${q.td320.rows} rows · ${fresh(q.td320.age_s,15)}`],["reading",esc(q.td320.values.turbidity_ftu)+" FTU, "+esc(q.td320.values.temperature_deg_c)+" °C"],["Camera",`${q.camera.megabytes} MB · ${fresh(q.camera.age_s,10)}`]]);
-      chart("motor",[{v:r.motor.map(x=>x.target),c:"a"},{v:r.motor.map(x=>x.actual),c:"b"}]);
-      chart("turb",[{v:r.turbidity,c:"a"}]);
-    }else{rows("run",[["session","none yet"]]);$("sens").innerHTML="";chart("motor",[]);chart("turb",[])}
+    }else{rows("run",[["session","none yet"]]);$("sens").innerHTML=""}
+    data=r?r.series:{};
+    seen={now:Date.parse(d.time)/1000,at:Date.now(),live};
+    const times=Object.values(data).flat().map(p=>p[0]),start=times.length?Math.min(...times):seen.now;
+    domain=[start,Math.max(start+30,live?seen.now:times.length?Math.max(...times):start)];
+    tiles(seen.now,live,false);draw();
+    $("journal").textContent=[...d.journal].reverse().join("\n")||"no journal available";
     $("files").textContent="~/flume_app/\n  "+d.files.join("\n  ")+"\n\n"+d.data_dir+"/\n  system_events.jsonl\n  sessions/"+(r?r.name:"…")+"/\n    events.jsonl  motor.csv\n    td320.csv  flowtracker.csv\n    camera/  *.log\n    run.json  summary.json";
     $("ev").innerHTML=d.events.map(x=>`<tr><td class="dim">${esc(x.utc.slice(11,19))}</td><td class="dim">${esc(x.source)}</td><td>${esc(x.event)} <span class="dim">${esc(Object.values(x.detail).join(" "))}</span></td></tr>`).join("");
-  }catch(err){$("head").innerHTML=mark(false,"Pi not answering")+' <span class="dim">(off, booting or off the network; the values below are old)</span>'}
+  }catch(err){$("head").innerHTML=mark(false,"Pi not answering")+' <span class="dim">(off, booting or off the network; the values below are old)</span>';tiles(seen.now+(Date.now()-seen.at)/1000,seen.live,true)}
   setTimeout(tick,2000);
 }
 tick();
