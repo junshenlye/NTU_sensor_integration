@@ -2,7 +2,8 @@
 """Runs on the Pi and sends its status to the dashboard on the laptop (dashboard.py), every 2 s.
 
 It broadcasts on the local network, so neither side needs the other's address. It only reads the
-event log, the session files and the system state: it never opens a serial port and takes no requests.
+event log, the session files and the system state: it never opens a serial port or the camera. The one thing it answers is a request for the latest
+picture of a run (port 8091).
 """
 
 import asyncio
@@ -20,6 +21,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PORT = 47802
+FRAME_PORT = 8091          # http: the newest camera picture, only while a run is recording
 ROOTS = [Path.home() / "flume_data", Path.home() / "flume_data" / "production"]
 PORTS = {
     "ESP32": "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0",
@@ -187,12 +189,49 @@ def status():
     }
 
 
+def last_frame(data):
+    """The last whole JPEG in a stretch of the video file, or None."""
+    end = data.rfind(b"\xff\xd9")
+    start = data.rfind(b"\xff\xd8", 0, max(end, 0))
+    return data[start:end + 2] if end >= 0 and start >= 0 else None
+
+
+def newest_picture():
+    """Cut from the end of the video being recorded, so the camera and recorder are not touched."""
+    videos = [v for root in ROOTS for v in root.glob("sessions/S*/camera/*.mkv")]
+    if not videos:
+        return None
+    newest = max(videos, key=lambda v: v.stat().st_mtime)
+    if time.time() - newest.stat().st_mtime > 10:
+        return None
+    with open(newest, "rb") as video:
+        video.seek(max(0, newest.stat().st_size - 800_000))
+        return last_frame(video.read())
+
+
+async def serve_picture(reader, writer):
+    try:
+        while (await asyncio.wait_for(reader.readline(), 5)).strip():
+            pass
+        frame = newest_picture()
+        status_line, kind, body = ("200 OK", "image/jpeg", frame) if frame else \
+            ("404 Not Found", "text/plain", b"not recording")
+        writer.write(f"HTTP/1.1 {status_line}\r\nContent-Type: {kind}\r\nContent-Length: {len(body)}\r\n"
+                     f"Cache-Control: no-store\r\nConnection: close\r\n\r\n".encode() + body)
+        await writer.drain()
+    except (asyncio.TimeoutError, OSError):
+        pass
+    finally:
+        writer.close()
+
+
 async def main():
     target = sys.argv[1] if len(sys.argv) > 1 else "255.255.255.255"
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65_535)
     failing = False
+    await asyncio.start_server(serve_picture, "0.0.0.0", FRAME_PORT)
     print(f"sending status to {target} port {PORT}", flush=True)
     while True:
         report = status()

@@ -24,6 +24,7 @@ pre{margin:0;font-size:12px}#journal{white-space:pre-wrap;overflow-wrap:anywhere
 <h1>Flume monitor</h1><div id="head" class="dim">connecting…</div>
 <div class="grid">
 <div class="card" id="clock" style="font-size:1.25em;margin-bottom:12px"></div>
+<div class="card" id="focus" hidden style="margin-bottom:12px"><h2>Camera</h2><div id="focusnote" class="big" style="font-size:1.3em"></div><img id="focusimg" alt="live camera" style="width:100%;max-width:900px"></div>
 <div class="tiles" id="tiles"></div>
 <div class="charts" id="charts"></div>
 <div class="card"><h2>Raspberry Pi</h2><table id="pi"></table></div>
@@ -131,6 +132,14 @@ let seen={now:0,at:0,live:false};
 async function tick(){
   try{
     const d=await (await fetch("/status",{signal:AbortSignal.timeout(6000)})).json();
+    const f=d.focus,img=$("focusimg");
+    $("focus").hidden=!f;
+    if(!f)img.removeAttribute("src");
+    else{
+      if(!f.live)img.src=`${f.url}?t=${Date.now()}`;
+      else if(img.getAttribute("src")!==f.url)img.src=f.url;
+      $("focusnote").textContent=f.note;
+    }
     const w=d.wifi,espPanel=()=>w&&rows("esp",[["over Wi-Fi",mark(w.age<5,w.age<5?"live":`silent ${w.age} s`)],["REC button",esc(w.button==="1"?"latched":w.button==="0"?"released":null)],["lamp",esc(w.lamp==="1"?"on":w.lamp==="0"?"off":null)],["hears the Pi",esc(w.pi==="1"?"yes":w.pi==="0"?"no":null)],["signal",esc(w.rssi)+" dBm"],["boot number",esc(w.boot)]]);
     document.body.classList.toggle("nopi",d.pi_age==null||d.pi_age>8);
     if(d.pi_age==null||d.pi_age>8){

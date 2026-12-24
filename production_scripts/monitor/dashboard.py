@@ -18,6 +18,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 LOGS = HERE.parents[1] / "field_logs"
 ESP32_PORT, PI_PORT, WEB_PORT = 47800, 47802, 8080
+FOCUS_PORT = 8090          # debug_camera.py --focus on the Pi
+FRAME_PORT = 8091          # flume_monitor.py: the latest picture of a run
 
 
 class State:
@@ -26,6 +28,7 @@ class State:
         self.pi, self.pi_at, self.seen = {}, None, None
         self.esp, self.esp_at, self.quiet = {}, None, {"pi": True, "esp32": True}
         self.run_began = None
+        self.pi_host, self.focus = None, None
 
     def write(self, source, text):
         if self.run_began:                       # how far into the run, as minutes:seconds
@@ -69,13 +72,41 @@ class State:
                     if e["event"] == "end":
                         self.run_began = None
         self.seen = (self.seen or set()) | events.keys()
-        self.pi, self.pi_at = report, time.monotonic()
+        self.pi, self.pi_at, self.pi_host = report, time.monotonic(), address
 
     def status(self):
         now = time.monotonic()
         return {**self.pi,
                 "pi_age": None if self.pi_at is None else round(now - self.pi_at),
+                "focus": self.focus,
                 "wifi": None if self.esp_at is None else {**self.esp, "age": round(now - self.esp_at)}}
+
+    async def fetch(self, port, path):
+        """One small request to the Pi: the reply's body, or None."""
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(self.pi_host, port), 2)
+            writer.write(f"GET {path} HTTP/1.1\r\n\r\n".encode())
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 2)
+            body = await asyncio.wait_for(reader.read(), 2) if b" 200 " in head else None
+            writer.close()
+            return body
+        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+            return None
+
+    async def look_for_camera(self):
+        """The focus tool's live view if it is running, otherwise the latest picture of a run."""
+        while True:
+            found = None
+            if self.pi_host:
+                detail = await self.fetch(FOCUS_PORT, "/detail")
+                if detail is not None:
+                    found = {"url": f"http://{self.pi_host}:{FOCUS_PORT}/stream", "live": True,
+                             "note": "focus view: " + detail.decode("ascii", "replace")[:80]}
+                elif (self.pi.get("session") or {}).get("outcome") == "running":
+                    found = {"url": f"http://{self.pi_host}:{FRAME_PORT}/frame.jpg", "live": False,
+                             "note": "recording now, a new picture every 2 s"}
+            self.focus = found
+            await asyncio.sleep(2)
 
     async def watch(self):
         """Notes when either side stops sending."""
@@ -131,7 +162,7 @@ async def main():
                                                 local_addr=("0.0.0.0", port))
         async with await asyncio.start_server(lambda r, w: serve_page(state, r, w), "127.0.0.1", WEB_PORT):
             state.write("laptop", f"dashboard at http://localhost:{WEB_PORT}, recording to {path}")
-            await state.watch()
+            await asyncio.gather(state.watch(), state.look_for_camera())
 
 
 if __name__ == "__main__":

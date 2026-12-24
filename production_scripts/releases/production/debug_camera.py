@@ -2,7 +2,8 @@
 """Webcam: record a short clip as a real run does, or show a live view to set the focus.
 
     python3 -B debug_camera.py            10 s clip and one still
-    python3 -B debug_camera.py --focus    live view at http://<pi>:8090 until Ctrl+C
+    python3 -B debug_camera.py --focus    lamp on and a live view at http://<pi>:8090 until Ctrl+C
+                                          (the laptop dashboard shows it too)
 
 In the focus view, turn the lens until "detail" is as high as it goes (keep the scene still).
 Anyone on the same Wi-Fi can see the view while it is open.
@@ -11,7 +12,7 @@ Anyone on the same Wi-Fi can see the view while it is open.
 import asyncio
 import subprocess
 
-from debug_common import run_tool, subprocess_for
+from debug_common import esp32_lines, esp32_port, run_tool, subprocess_for
 
 CAMERA = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "v4l2", "-input_format", "mjpeg",
           "-video_size", "1280x720", "-framerate", "30", "-i", "/dev/video0", "-an", "-c:v", "copy"]
@@ -23,6 +24,7 @@ PAGE = b"""<!doctype html><meta name=viewport content="width=device-width"><titl
 
 def add(parser):
     parser.add_argument("--focus", action="store_true", help="live view for setting the lens")
+    parser.add_argument("--no-light", action="store_true", help="focus view with the lamp off")
     parser.add_argument("--port", type=int, default=8090)
     parser.add_argument("--minutes", type=float, default=15, help="the focus view closes by itself")
     parser.add_argument("--duration", type=float, default=10)
@@ -40,6 +42,17 @@ def split_frames(buffer):
         if 0 <= start < end:
             frames.append(buffer[start:end + 2])
         buffer = buffer[end + 2:]
+
+
+async def light(report, seconds):
+    """Keep the lamp on. Without it the view still works, so a missing ESP32 only warns."""
+    try:
+        with esp32_port() as port:
+            async for _ in esp32_lines(report, port, seconds, lamp=True):
+                pass
+            port.write(b"LAMP 0\n")
+    except OSError as exc:            # includes serial errors
+        report.warn(f"lamp not available: {exc}")
 
 
 async def focus(args, report):
@@ -80,6 +93,7 @@ async def focus(args, report):
             writer.close()
 
     reading = asyncio.create_task(read())
+    lamp = None if args.no_light else asyncio.create_task(light(report, args.minutes * 60))
     server = await asyncio.start_server(serve, "0.0.0.0", args.port)
     host = subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split()
     report.say(f"focus view: http://{host[0] if host else 'raspberrypi'}:{args.port}   Ctrl+C when done")
@@ -94,6 +108,9 @@ async def focus(args, report):
     finally:
         server.close()
         reading.cancel()
+        if lamp:
+            report.stop.set()        # ends the lamp task, which switches the lamp off
+            await lamp
         if process.returncode is None:
             process.terminate()
         await process.wait()
