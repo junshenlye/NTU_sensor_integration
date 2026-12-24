@@ -100,10 +100,10 @@ class State:
             if self.pi_host:
                 detail = await self.fetch(FOCUS_PORT, "/detail")
                 if detail is not None:
-                    found = {"url": f"http://{self.pi_host}:{FOCUS_PORT}/stream", "live": True,
+                    found = {"url": "/camera/stream", "live": True,
                              "note": "focus view: " + detail.decode("ascii", "replace")[:80]}
                 elif (self.pi.get("session") or {}).get("outcome") == "running":
-                    found = {"url": f"http://{self.pi_host}:{FRAME_PORT}/frame.jpg", "live": False,
+                    found = {"url": "/camera/frame.jpg", "live": False,
                              "note": "recording now, a new picture every 2 s"}
             self.focus = found
             await asyncio.sleep(2)
@@ -128,12 +128,37 @@ class Listener(asyncio.DatagramProtocol):
         self.receive(data, address[0])
 
 
+async def pass_camera(state, path, writer):
+    """Hand the Pi's picture on, so the browser only ever talks to this laptop.
+
+    (A browser without macOS "Local Network" permission cannot fetch from the Pi itself.)
+    """
+    port, wanted = (FOCUS_PORT, "/stream") if path == b"/camera/stream" else (FRAME_PORT, "/frame.jpg")
+    if not state.pi_host:
+        return
+    try:
+        pi_reader, pi_writer = await asyncio.wait_for(asyncio.open_connection(state.pi_host, port), 3)
+    except (OSError, asyncio.TimeoutError):
+        return
+    try:
+        pi_writer.write(f"GET {wanted} HTTP/1.1\r\n\r\n".encode())
+        while chunk := await asyncio.wait_for(pi_reader.read(65536), 5):
+            writer.write(chunk)
+            await writer.drain()
+    finally:
+        pi_writer.close()
+
+
 async def serve_page(state, reader, writer):
     try:
         request = (await asyncio.wait_for(reader.readline(), 5)).split()
         while (await asyncio.wait_for(reader.readline(), 5)).strip():
             pass
         path = request[1] if len(request) > 1 and request[0] == b"GET" else b""
+        path = path.split(b"?")[0]
+        if path in (b"/camera/stream", b"/camera/frame.jpg"):
+            await pass_camera(state, path, writer)
+            return
         if path == b"/":
             code, kind, body = "200 OK", "text/html", (HERE / "monitor.html").read_bytes()
         elif path == b"/status":

@@ -23,7 +23,7 @@ pre{margin:0;font-size:12px}#journal{white-space:pre-wrap;overflow-wrap:anywhere
 </style></head><body>
 <h1>Flume monitor</h1><div id="head" class="dim">connecting…</div>
 <div class="grid">
-<div class="card" id="clock" style="font-size:1.25em;margin-bottom:12px"></div>
+<div class="tiles" style="margin-bottom:12px"><div class="card"><h2>Time now</h2><div class="big" id="nowtime">–</div></div><div class="card"><h2>Experiment time</h2><div class="big" id="runtime">–</div><div class="dim" id="runnote"></div></div></div>
 <div class="card" id="focus" hidden style="margin-bottom:12px"><h2>Camera</h2><div id="focusnote" class="big" style="font-size:1.3em"></div><img id="focusimg" alt="live camera" style="width:100%;max-width:900px"></div>
 <div class="tiles" id="tiles"></div>
 <div class="charts" id="charts"></div>
@@ -116,16 +116,20 @@ let timing=null;
 const local=t=>new Date(t*1000).toLocaleTimeString([],{hour12:false});
 const span=n=>`${Math.floor(n/60)}:${String(Math.floor(n%60)).padStart(2,"0")}`;
 function showClock(){
-  const now=Date.now()/1000,parts=[`<b>${local(now)}</b>`];
-  if(timing){
-    const t=timing,piNow=t.piNow+(now-t.at),end=t.live?piNow:t.last;
-    if(t.first)parts.push(`${t.name} ${t.live?"running":"finished"} · ${t.live?"elapsed":"lasted"} <b>${span(Math.max(0,end-t.first))}</b>`);
-    if(t.motor&&t.live){
-      const left=t.motor+t.total-piNow;
-      parts.push(`motor <b>${span(Math.max(0,piNow-t.motor))}</b> of ${span(t.total)} · ends about <b>${local(now+Math.max(0,left))}</b> (${span(Math.max(0,left))} left)`);
-    }else if(t.live)parts.push("motor not started yet");
+  const now=Date.now()/1000,t=timing;
+  $("nowtime").textContent=local(now);
+  let big="–",note="no run yet";
+  if(t){
+    const piNow=t.piNow+(now-t.at);
+    if(t.first)big=span(Math.max(0,(t.live?piNow:t.last)-t.first));
+    note=`${t.name} ${t.live?"running":"finished"}`;
+    if(t.live&&t.motor){
+      const left=Math.max(0,t.motor+t.total-piNow);
+      note+=` · motor ${span(Math.max(0,piNow-t.motor))} of ${span(t.total)} · ${span(left)} left · ends about ${local(now+left)}`;
+    }else if(t.live)note+=" · motor not started yet";
   }
-  $("clock").innerHTML=parts.join(" &nbsp;·&nbsp; ");
+  $("runtime").textContent=big;
+  $("runnote").textContent=note;
 }
 setInterval(showClock,1000);showClock();
 let seen={now:0,at:0,live:false};
