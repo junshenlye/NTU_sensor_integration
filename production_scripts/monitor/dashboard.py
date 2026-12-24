@@ -25,8 +25,12 @@ class State:
         self.log = log
         self.pi, self.pi_at, self.seen = {}, None, None
         self.esp, self.esp_at, self.quiet = {}, None, {"pi": True, "esp32": True}
+        self.run_began = None
 
     def write(self, source, text):
+        if self.run_began:                       # how far into the run, as minutes:seconds
+            minutes, seconds = divmod(int(time.monotonic() - self.run_began), 60)
+            text = f"[run {minutes}:{seconds:02d}] {text}"
         line = f"{datetime.now():%H:%M:%S.%f}"[:12] + f"  {source:6} {text}"
         print(line, flush=True)
         self.log.write(line + "\n")
@@ -59,7 +63,11 @@ class State:
             for key in sorted(events.keys() - self.seen):
                 e = events[key]
                 if e["source"] == "pi":
+                    if e["event"] == "start_requested":
+                        self.run_began = time.monotonic()
                     self.write("pi", f"{e['event']} " + " ".join(map(str, e["detail"].values())))
+                    if e["event"] == "end":
+                        self.run_began = None
         self.seen = (self.seen or set()) | events.keys()
         self.pi, self.pi_at = report, time.monotonic()
 
