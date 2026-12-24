@@ -4,7 +4,6 @@
     python3 run_experiment.py --check                 validate and read the driver; no motion
     python3 run_experiment.py                         run schedule_css.json: THE MOTOR TURNS
     python3 run_experiment.py --stage-seconds 20      short rehearsal of the same speeds
-    python3 run_experiment.py --dry-run --stage-seconds 15     everything but the motor
 
 RPM means gearbox output shaft speed. Each stage's time includes its ramp, and
 the motor ramps down to zero after the last stage. Ctrl-C ramps down and stops.
@@ -121,32 +120,6 @@ class Motor:
         return state
 
 
-class SimulatedDrive:
-    """Stands in for the driver in --dry-run: follows each command at once, moves nothing."""
-
-    words32 = staticmethod(AZD.words32)
-
-    def __init__(self):
-        self.hz = self.watchdog = 0
-
-    def write_registers(self, address, words):
-        if address == WATCHDOG_REGISTER:
-            self.watchdog = (words[0] << 16) | words[1]
-            return
-        self.hz = (words[6] << 16) | words[7]
-
-    def snapshot(self):
-        return 0, 0x20, self.hz, self.hz
-
-    def read_u32(self, address):
-        if address == WATCHDOG_REGISTER:
-            return self.watchdog
-        return 240 if address == 0x0148 else 1
-
-    def close(self):
-        pass
-
-
 def check_health(state):
     if state["alarm"] or state["outputs"] & 0x80:
         raise ModbusError(f"driver alarm 0x{state['alarm']:08X}")
@@ -155,7 +128,7 @@ def check_health(state):
 
 
 async def run_schedule(motor, plan, stopping, record, tick=lambda: None,
-                 clock=time.monotonic, sleep=asyncio.sleep):
+                 clock=time.monotonic, sleep=asyncio.sleep, mark=lambda event, **more: None):
     """Run every stage, then ramp to zero. Returns True if all stages completed.
 
     The ramp to zero also happens after a stop request or any error.
@@ -191,7 +164,12 @@ async def run_schedule(motor, plan, stopping, record, tick=lambda: None,
             previous = target
         return True
     finally:
-        if not started or await stop_motor(motor, plan["ramp"], sleep):
+        if started:
+            mark("motor_ramp_down")
+        stopped = not started or await stop_motor(motor, plan["ramp"], sleep)
+        if started:
+            mark("motor_stopped", confirmed=stopped)
+        if stopped:
             motor.set_watchdog(0)
 
 
@@ -293,8 +271,6 @@ def main():
     parser.add_argument("--schedule", default=HERE / "schedule_css.json")
     parser.add_argument("--stage-seconds", type=float, help="override every stage duration")
     parser.add_argument("--check", action="store_true", help="no motion, no recording")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="real sensors and camera, simulated motor: nothing turns")
     args = parser.parse_args()
 
     plan = load_schedule(args.schedule, args.stage_seconds)
@@ -313,7 +289,7 @@ def main():
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda *_: stop.append(True))
 
-    drive = SimulatedDrive() if args.dry_run else AZD()
+    drive = AZD()
     try:
         motor = Motor(drive, plan["current"])
         state = motor.precheck()
@@ -321,7 +297,7 @@ def main():
         if args.check:
             return 0
 
-        folder = HERE / "runs" / f"{'dryrun' if args.dry_run else 'experiment'}_{datetime.now():%Y%m%d_%H%M%S}"
+        folder = HERE / "runs" / f"experiment_{datetime.now():%Y%m%d_%H%M%S}"
         folder.mkdir(parents=True)
         (folder / "schedule.json").write_text(json.dumps(plan, indent=2))
         recorders = Recorders(folder, plan, total)

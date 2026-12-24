@@ -180,7 +180,7 @@ Do not move to the next step until the current one passes.
 
 | # | Test | Motor | Pass when |
 |---|---|---|---|
-| 1 | Button -> ESP32 -> Pi -> `run_experiment.py --dry-run --stage-seconds 15`, 10 times, with early press, double press, long hold | still | exactly one complete run folder per valid press |
+| 1 | Button -> ESP32 -> Pi -> `run_experiment.py --stage-seconds 15` with the motor driver powered off, 10 times, with early press, double press, long hold | still | exactly one complete run folder per valid press |
 | 2 | Set the driver timeout; run 5 rpm unloaded with someone at the power cut; unplug USB-RS485, then `kill -9` the service | turns | **motor stops within about 5 s, both ways** |
 | 3 | 30 minutes, 5 to 33 rpm, logging TD320 raw bytes and Pi voltage | turns | RPM follows target, no TD320 gap |
 | 4 | Pull each sensor, the ESP32 and the camera during a run | turns | warning logged, others keep recording |

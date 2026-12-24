@@ -51,6 +51,32 @@ class ButtonTests(unittest.TestCase):
         self.assertFalse(b.wants_start(60))
 
 
+class SimulatedDrive:
+    """Stands in for the motor driver: follows each command at once, moves nothing."""
+
+    words32 = staticmethod(fs.AZD.words32)
+
+    def __init__(self):
+        self.hz = self.watchdog = 0
+
+    def write_registers(self, address, words):
+        if address == fs.rx.WATCHDOG_REGISTER:
+            self.watchdog = (words[0] << 16) | words[1]
+            return
+        self.hz = (words[6] << 16) | words[7]
+
+    def snapshot(self):
+        return 0, 0x20, self.hz, self.hz
+
+    def read_u32(self, address):
+        if address == fs.rx.WATCHDOG_REGISTER:
+            return self.watchdog
+        return 240 if address == 0x0148 else 1
+
+    def close(self):
+        pass
+
+
 class FakeLink:
     lamp = False
 
@@ -77,6 +103,44 @@ class FakeRecorders:
         FakeRecorders.stopped += 1
 
 
+class ShutdownTests(unittest.TestCase):
+    def setUp(self):
+        self.journal = fs.Journal(Path(tempfile.mkdtemp()) / "events.jsonl")
+
+    def held(self, level, seconds=4):
+        button = fs.Button()
+        now = fs.time.monotonic()
+        feed(button, level, now - seconds, seconds)
+        return button
+
+    def halt(self, button, quit_event=None, command=("true",)):
+        async def go():
+            return await asyncio.wait_for(
+                fs.shutdown_on_release(button, quit_event or asyncio.Event(), self.journal,
+                                       list(command)), 0.5)
+        return asyncio.run(go())
+
+    def test_released_button_halts(self):
+        self.assertTrue(self.halt(self.held(False)))
+
+    def test_latched_button_does_not_halt(self):
+        with self.assertRaises(asyncio.TimeoutError):
+            self.halt(self.held(True))
+
+    def test_silent_esp32_does_not_halt(self):
+        with self.assertRaises(asyncio.TimeoutError):
+            self.halt(fs.Button())
+
+    def test_service_stop_does_not_halt(self):
+        quit_event = asyncio.Event()
+        quit_event.set()
+        self.assertFalse(self.halt(self.held(False), quit_event))
+
+    def test_failed_shutdown_is_logged(self):
+        self.assertFalse(self.halt(self.held(False), command=("false",)))
+        self.assertEqual(self.journal.last_event(), "shutdown_failed")
+
+
 class RunTests(unittest.TestCase):
     def setUp(self):
         self.data = Path(tempfile.mkdtemp())
@@ -84,10 +148,11 @@ class RunTests(unittest.TestCase):
         schedule.write_text(json.dumps({"ramp_seconds": 1, "current_percent": 50,
                                         "stages": [{"rpm": 5, "minutes": 1}]}))
         self.args = argparse.Namespace(schedule=schedule, stage_seconds=2, settle=0.3,
-                                       dry_run=True, bench=False)
+                                       bench=False)
         FakeRecorders.stopped, FakeRecorders.silent = 0, ()
         self.link = FakeLink()
-        patches = [mock.patch.object(fs, "under_voltage", lambda: False),
+        patches = [mock.patch.object(fs, "AZD", SimulatedDrive),
+                   mock.patch.object(fs, "under_voltage", lambda: False),
                    mock.patch.object(fs, "SENSOR_PORTS", {"camera": "/dev/null"})]
         for p in patches:
             p.start()

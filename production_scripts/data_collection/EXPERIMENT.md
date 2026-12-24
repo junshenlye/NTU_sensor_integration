@@ -11,7 +11,6 @@ includes its ramp; the motor ramps to zero after the last one.
 |---|---|---|
 | Unit tests (simulated driver and clock) | `python3 -m unittest test_run_experiment` | still |
 | Read the driver, check disk space | `python3 run_experiment.py --check` | still |
-| End to end with real sensors and camera | `python3 run_experiment.py --dry-run --stage-seconds 15` | still |
 | Short rehearsal, all nine speeds | `python3 run_experiment.py --stage-seconds 20` | **turns, up to 33 rpm** |
 | Full test (about 90 minutes) | `python3 run_experiment.py` | **turns** |
 

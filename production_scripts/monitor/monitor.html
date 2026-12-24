@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flume monitor</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#17202a;--dim:#64748b;--line:#dde3ea;--ok:#157f3b;--bad:#c0262d;--a:#2563eb;--b:#d97706}
+@media(prefers-color-scheme:dark){:root{--bg:#10141a;--card:#191f27;--ink:#e6edf3;--dim:#93a1b1;--line:#2b3440;--ok:#4ade80;--bad:#f87171;--a:#60a5fa;--b:#fbbf24}}
+body{margin:0;padding:16px;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:0 0 8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto}
+.wide{grid-column:1/-1}.ok{color:var(--ok);font-weight:600}.bad{color:var(--bad);font-weight:600}.dim{color:var(--dim)}
+table{border-collapse:collapse;width:100%}td{padding:2px 8px 2px 0;vertical-align:top}svg{width:100%;height:120px}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.box{border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+pre{margin:0;font-size:12px}
+</style></head><body>
+<h1>Flume monitor</h1><div id="head" class="dim">connecting…</div>
+<div class="grid">
+<div class="card"><h2>Raspberry Pi</h2><table id="pi"></table></div>
+<div class="card"><h2>Service (systemd)</h2><table id="svc"></table></div>
+<div class="card"><h2>ESP32</h2><table id="esp"></table></div>
+<div class="card"><h2>Connected devices</h2><table id="ports"></table></div>
+<div class="card"><h2>Current or last run</h2><table id="run"></table></div>
+<div class="card"><h2>Sensors in that run</h2><table id="sens"></table></div>
+<div class="card wide"><h2>Motor rpm: <span style="color:var(--a)">target</span> and <span style="color:var(--b)">measured</span></h2><div id="motor"></div></div>
+<div class="card wide"><h2>Turbidity (FTU)</h2><div id="turb"></div></div>
+<div class="card wide"><h2>What talks to what</h2>
+<div class="flow"><div class="box"><b>REC button</b><br>white lamp</div>⇄<div class="box"><b>ESP32</b></div>⇄ USB: BTN, LAMP ⇄<div class="box"><b>Pi: flume.service</b><br>decides everything</div></div>
+<div class="flow" style="margin-top:8px"><div class="box">flume.service</div>→ RS-485 →<div class="box">Motor driver → motor</div></div>
+<div class="flow" style="margin-top:8px"><div class="box">flume.service</div>starts →<div class="box">FlowTracker logger (USB serial)</div><div class="box">TD320 logger (USB serial)</div><div class="box">ffmpeg ← USB camera</div>→<div class="box">session folder on the SD card</div></div>
+<div class="flow" style="margin-top:8px"><div class="box">this screen</div>← reads only ←<div class="box">logs, session files, system state</div></div>
+<p class="dim">Switch on → standby · latch 2 s → checks → sensors one at a time → lamp on → settle → motor stages → release 3 s → data saved → Pi shuts down → wait 60 s → switch off</p></div>
+<div class="card"><h2>Files</h2><pre id="files"></pre></div>
+<div class="card" style="grid-column:span 2;max-height:380px"><h2>Events, newest first</h2><table id="ev"></table></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??"–").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+const mark=(good,text)=>`<span class="${good?"ok":"bad"}">${esc(text)}</span>`;
+const rows=(id,list)=>$(id).innerHTML=list.map(r=>`<tr><td class="dim">${esc(r[0])}</td><td>${r[1]}</td></tr>`).join("");
+function chart(id,series){
+  const all=series.flatMap(s=>s.v).filter(v=>v!=null);
+  if(!all.length){$(id).innerHTML='<span class="dim">no data yet</span>';return}
+  const max=Math.max(...all)*1.05||1,min=Math.min(0,...all);
+  $(id).innerHTML=`<svg viewBox="0 0 600 120" preserveAspectRatio="none">`+series.map(s=>`<polyline fill="none" stroke="var(--${s.c})" stroke-width="2" vector-effect="non-scaling-stroke" points="${s.v.map((v,i)=>v==null?"":`${i*600/Math.max(1,s.v.length-1)},${118-(v-min)/(max-min)*114}`).join(" ")}"/>`).join("")+`</svg><span class="dim">max ${(max/1.05).toFixed(1)}</span>`;
+}
+async function tick(){
+  try{
+    const d=await (await fetch("/status",{signal:AbortSignal.timeout(6000)})).json();
+    $("head").innerHTML=`${mark(true,"Pi online")} · updated ${esc(d.time.slice(11,19))} UTC · release ${esc(d.release)}`;
+    const p=d.pi,up=`${Math.floor(p.uptime_s/3600)} h ${Math.floor(p.uptime_s/60)%60} min`;
+    rows("pi",[["up",esc(up)],["temperature",esc(p.temp_c)+" °C"],["power / throttle",mark(p.throttled==="0x0",p.throttled==="0x0"?"OK":p.throttled||"unknown")],["free space",mark(p.free_gb>12,p.free_gb+" GB")]]);
+    const s=d.service;
+    rows("svc",[["state",mark(s.ActiveState==="active",s.ActiveState?`${s.ActiveState} (${s.SubState})`:"unknown")],["restarts",mark(s.NRestarts==="0",s.NRestarts)],["data folder",esc(d.data_dir)]]);
+    const e=d.esp32;
+    rows("esp",[["link",mark(e.link==="connected",e.link)],["REC button",esc(e.button)],["lamp",esc(e.lamp)],["boot number",esc(e.boot)]]);
+    rows("ports",Object.entries(d.ports).map(([n,ok])=>[n,mark(ok,ok?"present":"MISSING")]));
+    const r=d.session,live=r&&r.outcome==="running";
+    if(r){
+      const m=r.motor_now;
+      rows("run",[["session",esc(r.name)],["state",mark(["running","complete","stopped"].includes(r.outcome),r.outcome)],["stage",esc(m?`${m.stage} of 9, ${m.target_rpm} rpm`:null)],["measured",esc(m?m.actual_rpm+" rpm":null)],["motor supply",esc(m?m.supply_v+" V":null)],["alarm",m?mark(m.alarm==="0",m.alarm):"–"]]);
+      const q=r.sensors,fresh=(a,n)=>live?mark(a!=null&&a<n,a==null?"no data":a+" s ago"):esc(a==null?"no data":"finished");
+      rows("sens",[["FlowTracker",`${q.flowtracker.rows} rows · ${fresh(q.flowtracker.age_s,15)}`],["its supply",esc(q.flowtracker.values.battery_v)+" V"],["reboot screens",mark(!q.flowtracker.boot_screens,q.flowtracker.boot_screens)],["Turbidity",`${q.td320.rows} rows · ${fresh(q.td320.age_s,15)}`],["reading",esc(q.td320.values.turbidity_ftu)+" FTU, "+esc(q.td320.values.temperature_deg_c)+" °C"],["Camera",`${q.camera.megabytes} MB · ${fresh(q.camera.age_s,10)}`]]);
+      chart("motor",[{v:r.motor.map(x=>x.target),c:"a"},{v:r.motor.map(x=>x.actual),c:"b"}]);
+      chart("turb",[{v:r.turbidity,c:"a"}]);
+    }else{rows("run",[["session","none yet"]]);$("sens").innerHTML="";chart("motor",[]);chart("turb",[])}
+    $("files").textContent="~/flume_app/\n  "+d.files.join("\n  ")+"\n\n"+d.data_dir+"/\n  system_events.jsonl\n  sessions/"+(r?r.name:"…")+"/\n    events.jsonl  motor.csv\n    td320.csv  flowtracker.csv\n    camera/  *.log\n    run.json  summary.json";
+    $("ev").innerHTML=d.events.map(x=>`<tr><td class="dim">${esc(x.utc.slice(11,19))}</td><td class="dim">${esc(x.source)}</td><td>${esc(x.event)} <span class="dim">${esc(Object.values(x.detail).join(" "))}</span></td></tr>`).join("");
+  }catch(err){$("head").innerHTML=mark(false,"Pi not answering")+' <span class="dim">(off, booting or off the network; the values below are old)</span>'}
+  setTimeout(tick,2000);
+}
+tick();
+</script></body></html>

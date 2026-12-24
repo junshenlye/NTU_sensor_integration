@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Waits for the record button on the ESP32, checks everything, records and runs the motor.
 
-    --dry-run          simulated motor: nothing turns
     --bench            a missing sensor is a warning, not a refusal
     --stage-seconds N  shorten every stage
     --settle N         seconds between "accepted" and the motor (lower the unit, let sediment settle)
+    --shutdown-on-release
+                       after a run, releasing the button halts the Pi, ready for power off
 
 Latch the button for 2 s to start; release it for 3 s to stop.
 
@@ -155,6 +156,12 @@ class Link:
     def __init__(self, button, port=ESP32_PORT, journal=None):
         self.button, self.port, self.journal = button, port, journal
         self.lamp = False      # a plain white light: on while recording
+        self.connected = None
+
+    def _state(self, connected, **more):
+        if connected != self.connected and self.journal:
+            self.journal.write("pi", "esp32_connected" if connected else "esp32_link_lost", **more)
+        self.connected = connected
 
     async def run(self):
         while True:
@@ -162,6 +169,7 @@ class Link:
                 with serial.Serial(self.port, 115200, timeout=0, write_timeout=1,
                                    exclusive=True) as port:
                     sent, last, buffer = None, 0.0, b""
+                    self._state(True)
                     while True:
                         buffer += port.read(port.in_waiting or 1)
                         *lines, buffer = buffer.split(b"\n")
@@ -173,7 +181,7 @@ class Link:
                             sent, last = self.lamp, now
                         await asyncio.sleep(0.05)
             except (serial.SerialException, OSError) as exc:
-                print(f"ESP32 link lost: {exc}", flush=True)
+                self._state(False, error=str(exc))
                 await asyncio.sleep(2)
 
     def handle(self, text, now):
@@ -221,26 +229,42 @@ async def one_run(args, button, link, data, quit_event, recorders_class=rx.Recor
     """One press: checks, recorders, settle, motor, tidy up. Returns the outcome."""
     journal = journal or Journal(data / "system_events.jsonl")
     plan = rx.load_schedule(args.schedule, args.stage_seconds)
-    drive = rx.SimulatedDrive() if args.dry_run else AZD()
+    drive = AZD()
     folder = recorders = None
     outcome, started = "refused", utc()
     reported, low_power, checked = set(), False, 0.0
 
+    stop_noted, reboots = False, 0
+
     def stopping():
-        return quit_event.is_set() or button.wants_stop(time.monotonic())
+        nonlocal stop_noted
+        by_button = button.wants_stop(time.monotonic())
+        wanted = quit_event.is_set() or by_button
+        if wanted and not stop_noted:
+            stop_noted = True
+            note("stop_requested", by="button" if by_button else "service shutdown")
+        return wanted
 
     def note(what, **more):
         journal.write("pi", what, **more)
 
     def watch():
         """Recorder and power problems go into the session's events."""
-        nonlocal low_power, checked
+        nonlocal low_power, checked, reboots
         recorders.tick()
         for name in set(getattr(recorders, "warned", ())) - reported:
             reported.add(name)
             note("recorder_stopped_writing", recorder=name)
+        for name in reported - set(getattr(recorders, "warned", ())):
+            reported.discard(name)
+            note("recorder_resumed", recorder=name)
         if time.monotonic() - checked >= 5:
             checked = time.monotonic()
+            log = folder / "flowtracker.log"
+            seen = log.read_text(errors="replace").count("YBOOT") if log.exists() else 0
+            if seen > reboots:
+                reboots = seen
+                note("flowtracker_rebooted", boot_screens=seen)
             if under_voltage() != low_power:
                 low_power = not low_power
                 note("pi_under_voltage", now=low_power)
@@ -248,12 +272,13 @@ async def one_run(args, button, link, data, quit_event, recorders_class=rx.Recor
     try:
         note("start_requested")
         problems, warnings, missing = preflight(args, plan, drive, data)
+        note("preflight_done", problems=problems, warnings=warnings)
         if problems:
             note("refused", problems=problems)
             return outcome
         folder = next_folder(data)
         journal.open_session(folder)
-        info = {"session": folder.name, "schedule": plan, "dry_run": args.dry_run,
+        info = {"session": folder.name, "schedule": plan,
                 "bench": args.bench, "warnings": warnings}
         (folder / "run.json").write_text(json.dumps(info, indent=2))
         total = args.settle + sum(seconds for _, seconds in plan["stages"]) + plan["ramp"]
@@ -266,12 +291,17 @@ async def one_run(args, button, link, data, quit_event, recorders_class=rx.Recor
         for name in sorted(recorders.commands, key=START_ORDER.index):
             if stopping():
                 break
+            began = time.monotonic()
+            note("recorder_starting", recorder=name)
             recorders.start(name)
             deadline = time.monotonic() + DATA_WAIT
             while not recorders.ready(name) and time.monotonic() < deadline and not stopping():
                 await asyncio.sleep(0.5)
             if not recorders.ready(name):
                 waiting.add(name)
+                note("no_data_yet", recorder=name, waited_s=round(time.monotonic() - began, 1))
+            else:
+                note("data_started", recorder=name, after_s=round(time.monotonic() - began, 1))
         if stopping():
             outcome = "cancelled"
             return outcome
@@ -289,24 +319,29 @@ async def one_run(args, button, link, data, quit_event, recorders_class=rx.Recor
                 return outcome
             watch()
             await asyncio.sleep(0.2)
+        note("settle_done")
         with open(folder / "motor.csv", "w", newline="") as handle:
             writer = csv.writer(handle)
             writer.writerow(["received_utc", "monotonic_s", "stage", "target_rpm", "actual_rpm",
                              "command_hz", "feedback_hz", "supply_v", "alarm"])
-            current = None
+            current, spinning = None, False
 
             def record(stage, rpm, s):
-                nonlocal current
+                nonlocal current, spinning
                 if stage != current:
                     current = stage
-                    note("motor_stage", stage=stage, target_rpm=rpm, simulated=args.dry_run)
+                    note("motor_stage", stage=stage, target_rpm=rpm)
                 actual = s["feedback_hz"] * 60 / rx.STEPS_PER_MOTOR_REV / rx.GEAR_RATIO
+                if not spinning and actual >= 0.5:
+                    spinning = True
+                    note("motor_spinning", actual_rpm=round(actual, 2))
                 writer.writerow([utc(), round(time.monotonic(), 2), stage, rpm, round(actual, 2),
                                  s["command_hz"], s["feedback_hz"], s["supply_v"], s["alarm"]])
                 handle.flush()
 
             motor = rx.Motor(drive, plan["current"])
-            done = await rx.run_schedule(motor, plan, stopping, record, watch)
+            note("motor_starting")
+            done = await rx.run_schedule(motor, plan, stopping, record, watch, mark=note)
         outcome = "complete" if done else "stopped"
         return outcome
     except (ModbusError, OSError) as exc:
@@ -316,12 +351,40 @@ async def one_run(args, button, link, data, quit_event, recorders_class=rx.Recor
     finally:
         link.lamp = False
         if recorders:
+            note("recorders_stopping")
             recorders.stop()
+            for name, process in getattr(recorders, "processes", {}).items():
+                note("recorder_stopped", recorder=name, exit_code=process.poll(),
+                     bytes=recorders.size(name))
         note("end", outcome=outcome)
         journal.close_session()
         if folder:
-            summarise(folder, outcome, started=started, ended=utc(), dry_run=args.dry_run)
+            summarise(folder, outcome, started=started, ended=utc())
         drive.close()
+
+
+SHUTDOWN = ["sudo", "-n", "shutdown", "-h", "now"]
+# In /run, so it survives a service restart or crash but never a reboot.
+PENDING = Path("/run/flume/awaiting_release")
+
+
+async def shutdown_on_release(button, quit_event, journal, command=SHUTDOWN):
+    """After a button-started run: wait for REC to be released for 3 s, then halt the Pi.
+
+    Returns True if the Pi was told to halt. A service stop (deploy, reboot) never halts it,
+    and neither does a silent or unplugged ESP32.
+    """
+    while not quit_event.is_set():
+        if button.wants_stop(time.monotonic()):
+            journal.write("pi", "shutdown_requested", by="button released")
+            os.sync()
+            result = subprocess.run(command, capture_output=True, text=True)
+            if result.returncode:
+                journal.write("pi", "shutdown_failed", error=result.stderr.strip()[-200:])
+                return False
+            return True
+        await asyncio.sleep(0.1)
+    return False
 
 
 async def serve():
@@ -331,8 +394,8 @@ async def serve():
     parser.add_argument("--data", type=Path, default=Path.home() / "flume_data")
     parser.add_argument("--stage-seconds", type=float)
     parser.add_argument("--settle", type=float, default=300)
-    parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--bench", action="store_true")
+    parser.add_argument("--shutdown-on-release", action="store_true")
     args = parser.parse_args()
     args.data.mkdir(parents=True, exist_ok=True)
 
@@ -347,18 +410,17 @@ async def serve():
     recover(args.data, journal)
 
     # A restart during a run could find the motor still turning: stop it first.
-    if not args.dry_run:
+    try:
+        drive = AZD()
         try:
-            drive = AZD()
-            try:
-                motor = rx.Motor(drive, 100)
-                if motor.status()["command_hz"]:
-                    await rx.stop_motor(motor, 10)
-                    motor.set_watchdog(0)
-            finally:
-                drive.close()
-        except (ModbusError, OSError) as exc:
-            print(f"motor driver not reachable yet: {exc}", flush=True)
+            motor = rx.Motor(drive, 100)
+            if motor.status()["command_hz"]:
+                await rx.stop_motor(motor, 10)
+                motor.set_watchdog(0)
+        finally:
+            drive.close()
+    except (ModbusError, OSError) as exc:
+        print(f"motor driver not reachable yet: {exc}", flush=True)
 
     quit_event = asyncio.Event()
     for number in (signal.SIGINT, signal.SIGTERM):
@@ -366,11 +428,19 @@ async def serve():
     button = Button()
     link = Link(button, journal=journal)
     link_task = asyncio.create_task(link.run())
-    journal.write("pi", "ready", dry_run=args.dry_run, bench=args.bench)
-    while not quit_event.is_set():
+    journal.write("pi", "ready", bench=args.bench)
+    halting = False
+    if args.shutdown_on_release and PENDING.exists():
+        # Restarted after a button start and before the release: the release still shuts down.
+        halting = await shutdown_on_release(button, quit_event, journal)
+    while not quit_event.is_set() and not halting:
         if button.wants_start(time.monotonic()):
+            if args.shutdown_on_release and PENDING.parent.is_dir():
+                PENDING.touch()
             await one_run(args, button, link, args.data, quit_event, journal=journal)
             button.armed = False   # must be released before the next run
+            if args.shutdown_on_release:
+                halting = await shutdown_on_release(button, quit_event, journal)
         await asyncio.sleep(0.1)
     link_task.cancel()
     journal.write("pi", "service_stop")

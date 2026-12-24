@@ -1,0 +1,12 @@
+[Unit]
+Description=Flume monitor screen (read only, port 8080)
+
+[Service]
+User=locke
+ExecStart=/usr/bin/python3 -B /home/locke/flume_app/flume_monitor.py
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

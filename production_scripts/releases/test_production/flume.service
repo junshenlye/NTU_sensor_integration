@@ -1,0 +1,19 @@
+[Unit]
+Description=Flume recorder (test_production): ESP32 button, sensors, camera and motor
+StartLimitIntervalSec=0
+
+[Service]
+User=locke
+Environment=PYTHONUNBUFFERED=1
+RuntimeDirectory=flume
+RuntimeDirectoryPreserve=yes
+# REAL MOTOR: latching the button turns it. Releasing it afterwards shuts the Pi down.
+ExecStart=/usr/bin/python3 -B /home/locke/flume_app/flume_service.py --schedule /home/locke/flume_app/schedule.json --data /home/locke/flume_data --bench --settle 10 --shutdown-on-release
+Restart=always
+RestartSec=2
+# Signal only the service; it stops the loggers itself, between commands where it can.
+KillMode=mixed
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

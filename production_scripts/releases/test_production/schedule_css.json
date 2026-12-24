@@ -1,0 +1,16 @@
+{
+  "ramp_seconds": 10,
+  "current_percent": 100,
+  "camera": true,
+  "stages": [
+    {"rpm": 5,  "minutes": 10},
+    {"rpm": 8,  "minutes": 10},
+    {"rpm": 11, "minutes": 10},
+    {"rpm": 13, "minutes": 10},
+    {"rpm": 17, "minutes": 10},
+    {"rpm": 21, "minutes": 10},
+    {"rpm": 25, "minutes": 10},
+    {"rpm": 29, "minutes": 10},
+    {"rpm": 33, "minutes": 10}
+  ]
+}

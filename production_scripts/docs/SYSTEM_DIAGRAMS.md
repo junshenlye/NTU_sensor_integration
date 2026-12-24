@@ -6,8 +6,8 @@ Drawn from the code (`flume/`, `esp32-flume/`, `data_collection/`). Dashed or "p
 Excalidraw versions (open at excalidraw.com): [wiring_and_comms.excalidraw](wiring_and_comms.excalidraw),
 [run_sequence.excalidraw](run_sequence.excalidraw).
 
-**As deployed today:** `flume.service` runs with `--dry-run --bench --stage-seconds 15 --settle 10`.
-The motor is simulated, a missing sensor is only a warning, and stages are short.
+**As deployed today:** `flume.service` runs with `--bench --schedule schedule_5min.json --settle 10`.
+The motor is real, a missing sensor is only a warning, and the nine stages last 33 s each.
 
 ## 1. Wiring and communications
 
@@ -54,7 +54,7 @@ sequenceDiagram
     You->>P: power on (battery, PDU)
     Note over E: boots in about 1 s, ring off
     E->>P: BTN 0 or 1 (on change and every 500 ms)
-    Note over P: boot time not measured. Lock, mark interrupted sessions,<br/>stop motor if turning (not in dry run), log ready
+    Note over P: boot time not measured. Lock, mark interrupted sessions,<br/>stop motor if turning, log ready
     P->>E: LAMP 0 (every 1 s, the Pi heartbeat)
     E->>P: EV lines (held until the Pi is alive)
 
