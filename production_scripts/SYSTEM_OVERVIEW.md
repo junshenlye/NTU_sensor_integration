@@ -13,7 +13,7 @@ flowchart LR
     TD[TD320 turbidity] -->|USB serial 9600| PI
     CAM[USB webcam] -->|USB video| PI
     PI -->|writes| DATA[(~/flume_data)]
-    DATA -->|read only| MON[flume-monitor, port 8080]
+    DATA -->|read only| MON[flume-monitor] -->|UDP broadcast 47802| DASH[dashboard.py on the laptop]
     MON --> BROWSER[Your browser]
 ```
 
@@ -76,8 +76,9 @@ production_scripts/
 │   ├── EXPERIMENT.md             speed sequence notes
 │   └── POTENTIAL_ISSUES.md       known issues
 ├── monitor/
-│   ├── flume_monitor.py          web monitor server
-│   └── monitor.html              monitor page
+│   ├── flume_monitor.py          sends Pi status to the laptop (UDP 47802)
+│   └── monitor.html              dashboard page
+│   ├── dashboard.py              laptop: receives Pi and ESP32, serves localhost:8080
 ├── releases/                     generated: do not edit by hand
 │   ├── README.md                 deploy and operator notes
 │   ├── install.sh                installs a release on the Pi
@@ -98,7 +99,7 @@ production_scripts/
 ├── flume_app/                    installed release that runs
 │   ├── VERSION                   commit and release name
 │   ├── flume_service.py          main service
-│   ├── flume_monitor.py          web monitor
+│   ├── flume_monitor.py          sends status to the laptop
 │   └── schedule.json             speeds and durations for this release
 ├── flume_app.old/                previous version
 └── flume_data/
@@ -128,7 +129,8 @@ production_scripts/
 | FlowTracker | Pi | identification text, then sensor rows | in reply |
 | TD320 | Pi | XML `<Device ...> ... </Device>` records | while recording |
 | Webcam | Pi | MJPEG video, 1280x720, 30 fps (read by `ffmpeg`) | while recording |
-| Browser | Monitor | `GET /` and `GET /status` | when the page is open |
+| Pi and ESP32 | Laptop dashboard | UDP broadcast: Pi on 47802 every 2 s, ESP32 on 47800 every 1 s |
+| Browser (same laptop) | Dashboard | `GET /` and `GET /status` on localhost:8080 |
 
 The ESP32 only reports the button. The Pi makes every decision, including shutdown. If the ESP32 is silent or
 unplugged, nothing starts, stops on button release, or shuts down. The monitor only reads files and system

@@ -1,5 +1,5 @@
 [Unit]
-Description=Flume monitor screen (read only, port 8080)
+Description=Flume monitor: sends status to the laptop dashboard (read only)
 
 [Service]
 User=locke

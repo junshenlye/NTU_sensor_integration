@@ -34,7 +34,7 @@ pre{margin:0;font-size:12px}#journal{white-space:pre-wrap;overflow-wrap:anywhere
 <div class="flow"><div class="box"><b>REC button</b><br>white lamp</div>⇄<div class="box"><b>ESP32</b></div>⇄ USB: BTN, LAMP ⇄<div class="box"><b>Pi: flume.service</b><br>decides everything</div></div>
 <div class="flow" style="margin-top:8px"><div class="box">flume.service</div>→ RS-485 →<div class="box">Motor driver → motor</div></div>
 <div class="flow" style="margin-top:8px"><div class="box">flume.service</div>starts →<div class="box">FlowTracker logger (USB serial)</div><div class="box">TD320 logger (USB serial)</div><div class="box">ffmpeg ← USB camera</div>→<div class="box">session folder on the SD card</div></div>
-<div class="flow" style="margin-top:8px"><div class="box">this screen</div>← reads only ←<div class="box">logs, session files, system state</div></div>
+<div class="flow" style="margin-top:8px"><div class="box">this screen, on the laptop</div>← sent over Wi-Fi ←<div class="box">logs, session files, system state</div></div>
 <p class="dim">Switch on → standby · latch 2 s → checks → sensors one at a time → lamp on → settle → motor stages → release 3 s → data saved → Pi shuts down → wait 60 s → switch off</p></div>
 <div class="card"><h2>Files</h2><pre id="files"></pre></div>
 <div class="logs">
@@ -64,7 +64,7 @@ function tiles(now,live,offline){
     const last=(data[key]||[]).at(-1),old=last?Math.max(0,Math.round(now-last[0])):null;
     const stale=offline||live&&old!=null&&old>limit;
     let note=!last?"no data yet":live?`${old} s ago`:`run finished · ${clock(last[0])} UTC`;
-    if(stale)note=offline?"STALE · Pi not answering":`STALE · ${old} s old`;
+    if(stale)note=offline?"STALE · Pi not sending":`STALE · ${old} s old`;
     const target=key==="actual_rpm"&&(data.target_rpm||[]).at(-1);
     return `<div class="card${stale?" stale":""}"><h2>${label}</h2><div class="big">${last?last[1].toFixed(dp):"–"}<small>${unit}</small></div>${target?`<div class="dim">target ${target[1]} rpm</div>`:""}<div class="${stale?"bad":"dim"}">${note}</div></div>`;
   }).join("");
@@ -112,6 +112,11 @@ let seen={now:0,at:0,live:false};
 async function tick(){
   try{
     const d=await (await fetch("/status",{signal:AbortSignal.timeout(6000)})).json();
+    const w=d.wifi,espPanel=()=>w&&rows("esp",[["over Wi-Fi",mark(w.age<5,w.age<5?"live":`silent ${w.age} s`)],["REC button",esc(w.button==="1"?"latched":w.button==="0"?"released":null)],["lamp",esc(w.lamp==="1"?"on":w.lamp==="0"?"off":null)],["hears the Pi",esc(w.pi==="1"?"yes":w.pi==="0"?"no":null)],["signal",esc(w.rssi)+" dBm"],["boot number",esc(w.boot)]]);
+    if(d.pi_age==null||d.pi_age>8){
+      $("head").innerHTML=mark(false,"Pi not sending")+' <span class="dim">(off, booting or off the network'+(d.pi_age==null?"":"; the values below are old")+')</span>';
+      espPanel();tiles(seen.now+(Date.now()-seen.at)/1000,seen.live,d.pi_age!=null);setTimeout(tick,2000);return;
+    }
     $("head").innerHTML=`${mark(true,"Pi online")} · updated ${esc(d.time.slice(11,19))} UTC · release ${esc(d.release)}`;
     const p=d.pi,up=`${Math.floor(p.uptime_s/3600)} h ${Math.floor(p.uptime_s/60)%60} min`;
     rows("pi",[["up",esc(up)],["temperature",esc(p.temp_c)+" °C"],["power / throttle",mark(p.throttled==="0x0",p.throttled==="0x0"?"OK":p.throttled||"unknown")],["free space",mark(p.free_gb>12,p.free_gb+" GB")]]);
@@ -119,6 +124,7 @@ async function tick(){
     rows("svc",[["state",mark(s.ActiveState==="active",s.ActiveState?`${s.ActiveState} (${s.SubState})`:"unknown")],["restarts",mark(s.NRestarts==="0",s.NRestarts)],["data folder",esc(d.data_dir)]]);
     const e=d.esp32;
     rows("esp",[["link",mark(e.link==="connected",e.link)],["REC button",esc(e.button)],["lamp",esc(e.lamp)],["boot number",esc(e.boot)]]);
+    espPanel();
     rows("ports",Object.entries(d.ports).map(([n,ok])=>[n,mark(ok,ok?"present":"MISSING")]));
     const r=d.session,live=r&&r.outcome==="running";
     if(r){
@@ -135,7 +141,7 @@ async function tick(){
     $("journal").textContent=[...d.journal].reverse().join("\n")||"no journal available";
     $("files").textContent="~/flume_app/\n  "+d.files.join("\n  ")+"\n\n"+d.data_dir+"/\n  system_events.jsonl\n  sessions/"+(r?r.name:"…")+"/\n    events.jsonl  motor.csv\n    td320.csv  flowtracker.csv\n    camera/  *.log\n    run.json  summary.json";
     $("ev").innerHTML=d.events.map(x=>`<tr><td class="dim">${esc(x.utc.slice(11,19))}</td><td class="dim">${esc(x.source)}</td><td>${esc(x.event)} <span class="dim">${esc(Object.values(x.detail).join(" "))}</span></td></tr>`).join("");
-  }catch(err){$("head").innerHTML=mark(false,"Pi not answering")+' <span class="dim">(off, booting or off the network; the values below are old)</span>';tiles(seen.now+(Date.now()-seen.at)/1000,seen.live,true)}
+  }catch(err){$("head").innerHTML=mark(false,"Dashboard not running")+' <span class="dim">(start monitor/dashboard.py)</span>';tiles(seen.now+(Date.now()-seen.at)/1000,seen.live,true)}
   setTimeout(tick,2000);
 }
 tick();

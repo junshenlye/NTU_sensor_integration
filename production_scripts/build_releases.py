@@ -17,7 +17,7 @@ CODE = ["flume/flume_service.py", "flume/test_flume_service.py",
         "data_collection/run_experiment.py", "data_collection/test_run_experiment.py",
         "data_collection/azd_speed_test.py", "data_collection/td320_collect.py",
         "data_collection/flowtracker_ascii_test.py",
-        "data_collection/schedule_css.json", "monitor/flume_monitor.py", "monitor/monitor.html"]
+        "data_collection/schedule_css.json", "monitor/flume_monitor.py"]
 RELEASES = {
     # A rehearsal of production in about 5 minutes. A missing sensor only warns.
     "test_production": {"minutes": 0.55, "options": "--bench --settle 10", "data": "flume_data"},
@@ -47,7 +47,7 @@ WantedBy=multi-user.target
 
 
 MONITOR_UNIT = """[Unit]
-Description=Flume monitor screen (read only, port 8080)
+Description=Flume monitor: sends status to the laptop dashboard (read only)
 
 [Service]
 User=locke

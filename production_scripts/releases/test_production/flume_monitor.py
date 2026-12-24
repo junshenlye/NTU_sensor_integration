@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Read-only monitor screen for the flume Pi: http://<pi address>:8080
+"""Runs on the Pi and sends its status to the dashboard on the laptop (dashboard.py), every 2 s.
 
-It only reads the event log, the session files and the system state. It never opens a serial port,
-so it cannot disturb a run, and it has no controls.
+It broadcasts on the local network, so neither side needs the other's address. It only reads the
+event log, the session files and the system state: it never opens a serial port and takes no requests.
 """
 
 import asyncio
@@ -10,13 +10,16 @@ import csv
 import json
 import math
 import shutil
+import socket
 import subprocess
 import sys
 import time
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+PORT = 47802
 ROOTS = [Path.home() / "flume_data", Path.home() / "flume_data" / "production"]
 PORTS = {
     "ESP32": "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0",
@@ -184,33 +187,26 @@ def status():
     }
 
 
-async def handle(reader, writer):
-    try:
-        request = (await asyncio.wait_for(reader.readline(), 5)).split()
-        while (await asyncio.wait_for(reader.readline(), 5)).strip():
-            pass
-        path = request[1] if len(request) > 1 and request[0] == b"GET" else b""
-        if path == b"/":
-            code, kind, body = "200 OK", "text/html", (HERE / "monitor.html").read_bytes()
-        elif path == b"/status":
-            code, kind, body = "200 OK", "application/json", json.dumps(status()).encode()
-        else:
-            code, kind, body = "404 Not Found", "text/plain", b"not found"
-        writer.write(f"HTTP/1.1 {code}\r\nContent-Type: {kind}; charset=utf-8\r\n"
-                     f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\n"
-                     f"Connection: close\r\n\r\n".encode() + body)
-        await writer.drain()
-    except (asyncio.TimeoutError, ConnectionError):
-        pass
-    finally:
-        writer.close()
-
-
 async def main():
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
-    async with await asyncio.start_server(handle, "0.0.0.0", port) as server:
-        print(f"monitor on port {port}", flush=True)
-        await server.serve_forever()
+    target = sys.argv[1] if len(sys.argv) > 1 else "255.255.255.255"
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65_535)
+    failing = False
+    print(f"sending status to {target} port {PORT}", flush=True)
+    while True:
+        report = status()
+        packet = zlib.compress(json.dumps(report).encode())
+        if len(packet) > 60_000:          # one datagram is the limit
+            packet = zlib.compress(json.dumps({**report, "journal": [], "events": []}).encode())
+        try:
+            sock.sendto(packet, (target, PORT))
+            failing = False
+        except OSError as exc:            # no network yet: try again
+            if not failing:
+                print(f"cannot send: {exc}", flush=True)
+            failing = True
+        await asyncio.sleep(2)
 
 
 if __name__ == "__main__":

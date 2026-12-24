@@ -25,8 +25,15 @@ The install runs the tests first, keeps the previous version in `~/flume_app.old
 
 ## Monitor screen
 
-`http://<pi address>:8080` on the same network. Read only: Pi, service, ESP32, devices, the current run, motor
-and sensor charts, events and a picture of what talks to what. Anyone on that network can view it.
+On the laptop, on the same Wi-Fi:
+
+```sh
+python3 production_scripts/monitor/dashboard.py      # then open http://localhost:8080
+```
+
+The Pi (`flume-monitor.service`, every 2 s) and the ESP32 (every 1 s) broadcast to it, so no addresses are
+needed and it keeps running while either is off. It records everything heard to `field_logs/`. Read only.
+Anyone on that Wi-Fi could listen to the broadcasts; the page itself opens only on the laptop.
 
 ## Operator
 
