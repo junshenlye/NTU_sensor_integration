@@ -23,6 +23,7 @@ pre{margin:0;font-size:12px}#journal{white-space:pre-wrap;overflow-wrap:anywhere
 </style></head><body>
 <h1>Flume monitor</h1><div id="head" class="dim">connecting…</div>
 <div class="grid">
+<div class="card" id="clock" style="font-size:1.25em;margin-bottom:12px"></div>
 <div class="tiles" id="tiles"></div>
 <div class="charts" id="charts"></div>
 <div class="card"><h2>Raspberry Pi</h2><table id="pi"></table></div>
@@ -109,6 +110,23 @@ function draw(){
   });
 }
 addEventListener("resize",draw);
+// Time now, how long the run has been going and when the motor sequence should end.
+let timing=null;
+const local=t=>new Date(t*1000).toLocaleTimeString([],{hour12:false});
+const span=n=>`${Math.floor(n/60)}:${String(Math.floor(n%60)).padStart(2,"0")}`;
+function showClock(){
+  const now=Date.now()/1000,parts=[`<b>${local(now)}</b>`];
+  if(timing){
+    const t=timing,piNow=t.piNow+(now-t.at),end=t.live?piNow:t.last;
+    if(t.first)parts.push(`${t.name} ${t.live?"running":"finished"} · ${t.live?"elapsed":"lasted"} <b>${span(Math.max(0,end-t.first))}</b>`);
+    if(t.motor&&t.live){
+      const left=t.motor+t.total-piNow;
+      parts.push(`motor <b>${span(Math.max(0,piNow-t.motor))}</b> of ${span(t.total)} · ends about <b>${local(now+Math.max(0,left))}</b> (${span(Math.max(0,left))} left)`);
+    }else if(t.live)parts.push("motor not started yet");
+  }
+  $("clock").innerHTML=parts.join(" &nbsp;·&nbsp; ");
+}
+setInterval(showClock,1000);showClock();
 let seen={now:0,at:0,live:false};
 async function tick(){
   try{
@@ -139,6 +157,10 @@ async function tick(){
     data=r?r.series:{};
     seen={now:Date.parse(d.time)/1000,at:Date.now(),live};
     const times=Object.values(data).flat().map(p=>p[0]),start=times.length?Math.min(...times):seen.now;
+    const motor=(data.target_rpm||[])[0];
+    // nine stages (0.55 min in a test release, 10 min in production) plus the 5 s ramp down
+    timing=r?{name:esc(r.name.split("_")[0]),live,piNow:seen.now,at:Date.now()/1000,first:times.length?start:null,last:times.length?Math.max(...times):null,motor:motor&&motor[0],total:(String(d.release).includes("test_production")?297:5400)+5}:null;
+    showClock();
     domain=[start,Math.max(start+30,live?seen.now:times.length?Math.max(...times):start)];
     tiles(seen.now,live,false);draw();
     $("journal").textContent=[...d.journal].reverse().join("\n")||"no journal available";
