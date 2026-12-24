@@ -19,6 +19,7 @@ svg text{fill:var(--dim);font-size:11px;font-variant-numeric:tabular-nums}
 .logs .card{max-height:380px}
 .flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.box{border:1px solid var(--line);border-radius:8px;padding:8px 10px}
 pre{margin:0;font-size:12px}#journal{white-space:pre-wrap;overflow-wrap:anywhere}
+  .nopi #pi,.nopi #svc,.nopi #ports,.nopi #run,.nopi #sens{opacity:.35}
 </style></head><body>
 <h1>Flume monitor</h1><div id="head" class="dim">connecting…</div>
 <div class="grid">
@@ -113,9 +114,11 @@ async function tick(){
   try{
     const d=await (await fetch("/status",{signal:AbortSignal.timeout(6000)})).json();
     const w=d.wifi,espPanel=()=>w&&rows("esp",[["over Wi-Fi",mark(w.age<5,w.age<5?"live":`silent ${w.age} s`)],["REC button",esc(w.button==="1"?"latched":w.button==="0"?"released":null)],["lamp",esc(w.lamp==="1"?"on":w.lamp==="0"?"off":null)],["hears the Pi",esc(w.pi==="1"?"yes":w.pi==="0"?"no":null)],["signal",esc(w.rssi)+" dBm"],["boot number",esc(w.boot)]]);
+    document.body.classList.toggle("nopi",d.pi_age==null||d.pi_age>8);
     if(d.pi_age==null||d.pi_age>8){
+      if(d.pi_age!=null){rows("svc",[["state",mark(false,`unknown, last heard ${d.pi_age} s ago`)]]);rows("ports",[["sensors",mark(false,"unknown")]])}
       $("head").innerHTML=mark(false,"Pi not sending")+' <span class="dim">(off, booting or off the network'+(d.pi_age==null?"":"; the values below are old")+')</span>';
-      espPanel();tiles(seen.now+(Date.now()-seen.at)/1000,seen.live,d.pi_age!=null);setTimeout(tick,2000);return;
+      if(w)espPanel();else rows("esp",[["over Wi-Fi",mark(false,"nothing heard")]]);tiles(seen.now+(Date.now()-seen.at)/1000,seen.live,d.pi_age!=null);setTimeout(tick,2000);return;
     }
     $("head").innerHTML=`${mark(true,"Pi online")} · updated ${esc(d.time.slice(11,19))} UTC · release ${esc(d.release)}`;
     const p=d.pi,up=`${Math.floor(p.uptime_s/3600)} h ${Math.floor(p.uptime_s/60)%60} min`;
