@@ -8,6 +8,7 @@
                        after a run, releasing the button halts the Pi, ready for power off
 
 Latch the button for 2 s to start; release it for 3 s to stop.
+If it is already latched when the Pi powers on, the run starts by itself, motor included.
 
 Every event, from the Pi and the ESP32, is appended to <data>/system_events.jsonl. Each run has its
 own folder, <data>/sessions/S0001_YYYYMMDD-HHMMSS/, holding events, motor, sensors, camera, summary.
@@ -119,8 +120,9 @@ def recover(data, journal):
 class Button:
     """Turns the ESP32's level reports into deliberate start and stop requests.
 
-    A button already latched when the service starts, or left latched after a run,
-    does nothing until it has been released once. Stale reports request nothing.
+    Latched at power-on counts as a request (see first_start_since_boot). Latched when the service
+    merely restarts, or left latched after a run, does nothing until it has been released once.
+    Stale reports request nothing.
     """
 
     def __init__(self, start_after=2.0, stop_after=3.0):
@@ -387,6 +389,34 @@ async def shutdown_on_release(button, quit_event, journal, command=SHUTDOWN):
     return False
 
 
+# Also in /run: there after a service restart or crash, gone after a power cycle.
+BOOTED = Path("/run/flume/booted")
+BOOT_DEVICE_WAIT = 60
+
+
+def first_start_since_boot(marker=BOOTED):
+    """True once per power-on. False where there is no /run/flume to remember it in."""
+    if not marker.parent.is_dir() or marker.exists():
+        return False
+    marker.touch()
+    return True
+
+
+async def wait_for_devices(args, button, quit_event):
+    """Just after power-on the sensors and motor driver may still be appearing: give them time."""
+    plan = rx.load_schedule(args.schedule, args.stage_seconds)
+    deadline = time.monotonic() + BOOT_DEVICE_WAIT
+    while time.monotonic() < deadline and not quit_event.is_set():
+        drive = AZD()
+        try:
+            problems, _, missing = preflight(args, plan, drive, args.data)
+        finally:
+            drive.close()
+        if not problems and not missing or button.wants_stop(time.monotonic()):
+            return
+        await asyncio.sleep(2)
+
+
 async def serve():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -426,6 +456,8 @@ async def serve():
     for number in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(number, quit_event.set)
     button = Button()
+    at_boot = first_start_since_boot()
+    button.armed = at_boot
     link = Link(button, journal=journal)
     link_task = asyncio.create_task(link.run())
     journal.write("pi", "ready", bench=args.bench)
@@ -437,6 +469,9 @@ async def serve():
         if button.wants_start(time.monotonic()):
             if args.shutdown_on_release and PENDING.parent.is_dir():
                 PENDING.touch()
+            if at_boot and time.monotonic() - button.since < 10:   # latched since power-on
+                await wait_for_devices(args, button, quit_event)
+            at_boot = False
             await one_run(args, button, link, args.data, quit_event, journal=journal)
             button.armed = False   # must be released before the next run
             if args.shutdown_on_release:

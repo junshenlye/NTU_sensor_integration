@@ -31,6 +31,8 @@ sudo -n systemctl daemon-reload
 # The old link service would hold the ESP32 port.
 sudo -n systemctl disable --now esp32-link >/dev/null 2>&1 || true
 sudo -n systemctl enable flume flume-monitor >/dev/null 2>&1
+# An install is not a power-on: a latched button must not start the motor on this restart.
+sudo -n mkdir -p /run/flume && sudo -n touch /run/flume/booted
 sudo -n systemctl restart flume flume-monitor
 sync
 sleep 5

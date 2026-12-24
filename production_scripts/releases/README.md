@@ -42,7 +42,7 @@ Anyone on that Wi-Fi could listen to the broadcasts; the page itself opens only 
 3. Release REC and hold it released. A run still going stops; a finished one is already saved. The Pi shuts down.
 4. Wait 60 s. Switch POWER off.
 
-To run again, switch off and on. If REC is latched at power-on nothing starts; release it, then latch.
+To run again, switch off and on. **If REC is latched at power-on, a run starts by itself and the motor turns**, also when power comes back after a dip. Release REC before anyone works near the rotor. A service restart or an install does not do this.
 
 ## How the ESP32 and the Pi talk
 

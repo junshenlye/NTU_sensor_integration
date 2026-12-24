@@ -52,8 +52,8 @@ Release REC, wait 60 s, switch POWER off. No new parts are needed.
 - The release must last 3 s, so a bump does not end a run. A real accidental release does end it, and
   running again needs a power cycle.
 - A run that finishes by itself keeps the Pi on until REC is released.
-- Power off and on is the only way back to standby and test. If REC is still latched at power-on, nothing
-  starts, and releasing it then does **not** shut down. Only releasing after a production start does.
+- Power off and on is the only way back to standby and test. If REC is latched at power-on, a run starts by
+  itself (owner's choice, 2026-12-24); releasing after it shuts down as usual.
 - The lamp going off shows the release was seen. It does **not** show the Pi has finished halting; that is
   what the 60 s wait is for. A small LED on a `gpio-poweroff` pin would show it, if wanted.
 - If POWER cuts everything during a run, the motor driver's 5 s timeout stops the motor (proven at 5 rpm

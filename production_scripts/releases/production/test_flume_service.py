@@ -20,7 +20,19 @@ def feed(button, level, start, seconds):
 
 
 class ButtonTests(unittest.TestCase):
-    def test_latched_at_boot_never_starts(self):
+    def test_latched_at_power_on_starts(self):
+        b = fs.Button()
+        b.armed = True
+        self.assertTrue(b.wants_start(feed(b, True, 0, 3)))
+
+    def test_power_on_is_seen_only_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / "booted"
+            self.assertTrue(fs.first_start_since_boot(marker))
+            self.assertFalse(fs.first_start_since_boot(marker))
+        self.assertFalse(fs.first_start_since_boot(Path("/no/such/booted")))
+
+    def test_latched_at_restart_never_starts(self):
         b = fs.Button()
         now = feed(b, True, 0, 30)
         self.assertFalse(b.wants_start(now))
