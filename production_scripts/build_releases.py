@@ -17,7 +17,11 @@ CODE = ["flume/flume_service.py", "flume/test_flume_service.py",
         "data_collection/run_experiment.py", "data_collection/test_run_experiment.py",
         "data_collection/azd_speed_test.py", "data_collection/td320_collect.py",
         "data_collection/flowtracker_ascii_test.py",
-        "data_collection/schedule_css.json", "monitor/flume_monitor.py"]
+        "data_collection/schedule_css.json", "monitor/flume_monitor.py",
+        *(f"debug_tools/debug_{name}.py" for name in (
+            "common", "ports", "health", "td320", "flowtracker", "camera", "lamp", "lamp_camera",
+            "esp32", "motor", "noise", "all")),
+        "debug_tools/test_debug_tools.py"]
 RELEASES = {
     # A rehearsal of production in about 5 minutes. A missing sensor only warns.
     "test_production": {"minutes": 0.55, "options": "--bench --settle 10", "data": "flume_data"},

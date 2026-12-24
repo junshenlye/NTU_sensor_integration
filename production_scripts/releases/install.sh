@@ -17,7 +17,7 @@ check_idle
 
 rm -rf "$HOME/flume_app.new"
 cp -r "$here/$name" "$HOME/flume_app.new"
-(cd "$HOME/flume_app.new" && python3 -B test_flume_service.py && python3 -B test_run_experiment.py)
+(cd "$HOME/flume_app.new" && python3 -B test_flume_service.py && python3 -B test_run_experiment.py && python3 -B test_debug_tools.py)
 git -C "$here" rev-parse --short HEAD > "$HOME/flume_app.new/VERSION" 2>/dev/null || true
 echo "$name" >> "$HOME/flume_app.new/VERSION"
 sync

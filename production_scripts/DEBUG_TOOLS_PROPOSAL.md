@@ -1,9 +1,12 @@
-# Debug tools: proposal and manual
+# Debug tools: manual
 
-> **Status, 2026-12-24: proposal. NONE of these tools exist yet.** The commands below will not run until the
-> tools are built and installed. Until then, use section 7.
+> **Status, 2026-12-24: built.** The tools are in `debug_tools/` and install with both releases. The motor
+> tools (`debug_motor.py --spin`, `debug_noise.py`) have **not** been run on the machine yet.
 >
-> **(?)** marks anything not confirmed from the code. Pass limits marked (?) are starting values to set on site.
+> **Camera focus:** `ssh -t <user>@<pi address> python3 -B flume_app/debug_camera.py --focus`, open the address it
+> prints, turn the lens until "detail" is highest, then Ctrl+C.
+
+**(?)** marks anything not confirmed from the code. Pass limits marked (?) are starting values to set on site.
 
 Each tool tests one part of the machine and prints `PASS`, `FAIL` or `REFUSED` with the reason.
 
